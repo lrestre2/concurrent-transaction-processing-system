@@ -354,6 +354,14 @@ void joinattrs(char buffer[][MAXNAME], int numofattr, char *tuple) {    //helper
     }
 }
 
+int findattr(char *relname, char *attname) {    // find index of attribute in a relation
+    for (int i = 0; i < columnsize; i++)
+        if (strcmp(columns[i].relname, relname) == 0 &&
+            strcmp(columns[i].attname, attname) == 0)
+            return columns[i].attposition;     // return position
+    return -1;                                 // not found
+}
+
 void insert() {
     char r[MAXNAME];
     int n;
@@ -453,6 +461,290 @@ void delete() {                                 //for DE command
     char r[MAXNAME];
     scanf("%s", r);                             //scan the relation name from input
     dbdelete(r);                                //delete the relation
+}
+
+void union_func() {                                 //for UN command
+    char rel1[MAXNAME];                         //first relation 
+    char rel2[MAXNAME];                         //second relation 
+    char result[MAXNAME];                       //resulting relation
+    scanf("%s %s %s", rel1, rel2, result);      //read the two relations and result name
+
+    catalog_t *relation1 = findname(rel1);                  //find first relation in catalog
+    derivedrel(result, relation1->attsize, 1);               //create result relation with same number of attrs as first relation
+    copycolumns(rel1, result);                           //copy first relation's columns to result
+
+    dbread_reset(rel1);                                //reset scan to start of first relation
+    char tuple[RECSIZE];
+    while (dbread(rel1, tuple))                        //read each tuple from first relation
+        dbwrite(result, tuple);                          //write to result relation
+
+    dbread_reset(rel2);                                //reset scan to start of second relation
+    while (dbread(rel2, tuple)) {                      //read each tuple from second relation
+        char rel2buffer[MAXATTR][MAXNAME];
+        splitattrs(tuple, rel2buffer);                      //split 2nd relation tuple into attributes
+
+        char rel1buffer[MAXATTR][MAXNAME];
+        for (int i = 0; i < relation1->attsize; i++) {  //for each attribute in first relation
+            for (int j = 0; j < columnsize; j++) {  //search through all columns to find attr at position i
+                if (strcmp(columns[j].relname, rel1) == 0 && columns[j].attposition == i) {
+                    int rel2position = findattr(rel2, columns[j].attname);  //find the same attribute name in 2nd relation
+                    if (rel2position >= 0) strncpy(rel1buffer[i], rel2buffer[rel2position], MAXNAME-1); //copy 2nd relations value into 1st relation position
+                    break;
+                }
+            }
+        }
+        char output[RECSIZE]; 
+        output[0] = 0;              //clear output buffer
+        joinattrs(rel1buffer, relation1->attsize, output);           //join updated fields back into tuple string
+        char temp[RECSIZE]; 
+        strncpy(temp, output, RECSIZE-1);                       //copy for dbget since it overwrites the buffer
+        if (!dbget(result, temp)) 
+            dbwrite(result, output);        //only add if not already in result
+    }
+}
+
+void difference() {                                 //for DF command
+    char rel1[MAXNAME];                         //first relation 
+    char rel2[MAXNAME];                         //second relation 
+    char result[MAXNAME];                       //resulting relation
+    scanf("%s %s %s", rel1, rel2, result);      //read the two relations and result name
+
+    catalog_t *relation1 = findname(rel1);                  //find 1st relation in catalog
+    catalog_t *relation2 = findname(rel2);                  //find 2nd relation in catalog
+    derivedrel(result, relation1->attsize, 1);               //create result relation with same number of attrs as first relation
+    copycolumns(rel1, result);                           //copy first relation's columns to result
+
+    dbread_reset(rel1);                                //reset scan to start of first relation
+    char tuple[RECSIZE];
+    while (dbread(rel1, tuple)) {                      //for each tuple in 1st relation
+        char rel1buffer[MAXATTR][MAXNAME];
+        splitattrs(tuple, rel1buffer);                      //split tuple into attributes
+
+        char rel2buffer[MAXATTR][MAXNAME];
+        for (int i = 0; i < relation2->attsize; i++) {  //for each attribute index in 2nd relation
+            for (int j = 0; j < columnsize; j++) {  //find attr at position i
+                if (strcmp(columns[j].relname, rel2) == 0 && columns[j].attposition == i) {
+                    int rel1index = findattr(rel1, columns[j].attname);  //find same attr in rel1
+                    if (rel1index >= 0) strncpy(rel2buffer[i], rel1buffer[rel1index], MAXNAME-1); //copy 1st relation value into 2nd relations position
+                    break;
+                }
+            }
+        }
+        char output[RECSIZE]; 
+        output[0] = 0;               //clear buffer for tuple of rel2
+        joinattrs(rel2buffer, relation2->attsize, output);           //join reordered attributes into tuple string
+        if (!dbget(rel2, output))                          //if this tuple does not exist in 2nd relation
+            dbwrite(result, tuple);                      //add the original tuple from rel1 to result
+    }
+}
+
+void projection() {                                 //for PJ command
+    char rel1[MAXNAME];
+    char result[MAXNAME]; 
+    int numofattr;
+    scanf("%s %s %d", rel1, result, &numofattr);      //read 1st relation, result name and number of attributes
+    char attnames[MAXATTR][MAXNAME];
+    for (int i = 0; i < numofattr; i++) 
+        scanf("%s", attnames[i]); //read each attribute name to keep
+
+    derivedrel(result, numofattr, 1);               //create result with numofattr attributes
+
+    for (int i = 0; i < numofattr; i++) {                   //for each attribute to project
+        for (int j = 0; j < columnsize; j++) {      //find it in rel1 columns
+            if (strcmp(columns[j].relname, rel1) == 0 && strcmp(columns[j].attname, attnames[i]) == 0) {
+                column_t clmn = columns[j];         //copy the column entry
+                strcpy(clmn.relname, result);       //update the relation name to result
+                clmn.attposition = i;               //set new position in result
+                columns[columnsize++] = clmn;       //add to columns array
+                break;
+            }
+        }
+    }
+
+    dbread_reset(rel1);                                //reset scan to start of rel1
+    char tuple[RECSIZE];
+    while (dbread(rel1, tuple)) {                      //for each tuple in rel1
+        char rel1buffer[MAXATTR][MAXNAME];
+        splitattrs(tuple, rel1buffer);                 //split tuple into attributes
+
+        char resultbuffer[MAXATTR][MAXNAME];
+        for (int i = 0; i < numofattr; i++) {              //for each projected attribute
+            int rel1index = findattr(rel1, attnames[i]);      //find the position in rel1
+            if (rel1index >= 0) strncpy(resultbuffer[i], rel1buffer[rel1index], MAXNAME-1); //copy the value into result attributes
+        }
+        char output[RECSIZE]; 
+        output[0] = 0;             //clear output buffer
+        joinattrs(resultbuffer, numofattr, output);                      //join projected fields into tuple string
+        char temp[RECSIZE]; strncpy(temp, output, RECSIZE-1); //copy for dbget since it overwrites the buffer
+        if (!dbget(result, temp)) 
+        dbwrite(result, output);        //only add if not already in result 
+    }
+}
+
+void selection() {                                  //for SL command
+    char rel1[MAXNAME];
+    char result[MAXNAME]; 
+    int numofcond;
+    scanf("%s %s %d", rel1, result, &numofcond);                   //read relation, result name and number of conditions
+    char attnames[MAXATTR][MAXNAME];
+    char operators[MAXATTR][4];
+    char vals[MAXATTR][MAXNAME];
+
+    for (int i = 0; i < numofcond; i++)
+        scanf("%s %s %s", attnames[i], operators[i], vals[i]);     //read each condition - attr op value
+
+    catalog_t *relation1 = findname(rel1);                  //find relation in catalog
+    derivedrel(result, relation1->attsize, 1);               //create result with numofattr attributes
+    copycolumns(rel1, result);                              //copy rel1 columns to result
+
+    dbread_reset(rel1);                                //reset scan to start of rel1
+    char tuple[RECSIZE];
+    while (dbread(rel1, tuple)) {                      //for each tuple in rel1
+        char attrs[MAXATTR][MAXNAME];
+        splitattrs(tuple, attrs);                  //split tuple into attributes
+
+        int found = 1;
+        for (int i = 0; i < numofcond && found; i++) {         //check each condition if fail stop 
+            int pos = findattr(rel1, attnames[i]);     //find position of attribute
+            if (pos < 0){
+                found = 0; 
+                break;                              //attribute not found in relation
+            }     
+
+            int domain = 0;
+            for (int j = 0; j < columnsize; j++)    //find the domain of the attribute
+                if (strcmp(columns[j].relname, rel1) == 0 && strcmp(columns[j].attname, attnames[i]) == 0){ 
+                    domain = columns[j].attdomain; 
+                    break; 
+                }
+
+            int val;
+            if (domain == 1) {                         //if int 
+                int a = atoi(attrs[pos]); 
+                int b = atoi(vals[i]);                  //convert to int
+                if(a > b)
+                    val = 1;
+                else if(a < b)           
+                    val = -1;
+                else 
+                    val = 0;
+            } 
+            else val = strcmp(attrs[pos], vals[i]); //compare strings
+
+            if(!strcmp(operators[i],"==")) 
+                found = (val == 0);                 //equal
+            else if(!strcmp(operators[i],"!=")) 
+                found = (val != 0);                 //not equal
+            else if(!strcmp(operators[i],">"))  
+                found = (val > 0);                  //greater than
+            else if(!strcmp(operators[i],">=")) 
+                found = (val >= 0);                 //greater or equal
+            else if(!strcmp(operators[i],"<"))  
+                found = (val < 0);                  //less than
+            else if(!strcmp(operators[i],"<=")) 
+                found = (val <= 0);                 //less or equal
+        }
+        if(found) 
+            dbwrite(result, tuple);                  //if tuple passes all conditions add to result
+    }
+}
+
+void naturaljoin() {                                //for NJ command
+    char rel1[MAXNAME];
+    char rel2[MAXNAME];
+    char result[MAXNAME]; 
+    int numofattr;
+    scanf("%s %s %s %d", rel1, rel2, result, &numofattr);             //read two relations, result name and number of join attrs
+    char joinattributes[MAXATTR][MAXNAME];
+
+    for (int i = 0; i < numofattr; i++) 
+        scanf("%s", joinattributes[i]); //read each join attribute name
+
+    catalog_t *relation1 = findname(rel1);                  //find relation rel1 in catalog
+    catalog_t *relation2 = findname(rel2);                  //find relation rel2 in catalog
+
+    int numofjoinattr = relation1->attsize;                         //start result with all rel1 attributes
+    for (int i = 0; i < relation2->attsize; i++) {      //count how many non-join attrs rel2 adds
+        for (int j = 0; j < columnsize; j++) {
+            if (strcmp(columns[j].relname, rel2) == 0 && columns[j].attposition == i) {
+                int isjoin = 0;
+                for (int k = 0; k < numofattr; k++)         //check if this attr is a join attr
+                    if (!strcmp(columns[j].attname, joinattributes[k])) 
+                        isjoin = 1;
+                if (!isjoin) 
+                    numofjoinattr++;                  //if not a join attr add to count
+                break;
+            }
+        }
+    }
+
+    derivedrel(result, numofjoinattr, 1);                          //create result with correct number of attrs
+    copycolumns(rel1, result);                              //add all of rel1 columns to result first
+
+    int position = relation1->attsize;                        //next available position after rel1 columns
+    for (int i = 0; i < relation2->attsize; i++) {      //add non-join columns from rel2
+        for (int j = 0; j < columnsize; j++) {
+            if (strcmp(columns[j].relname, rel2) == 0 && columns[j].attposition == i) {
+                int isjoin = 0;
+                for (int k = 0; k < numofattr; k++){         //check if this is a join attr
+                    if (!strcmp(columns[j].attname, joinattributes[k])) 
+                        isjoin = 1;
+                }
+                if (!isjoin) {                      //only add if not join attr
+                    column_t clmn = columns[j];     //copy the column entry
+                    strcpy(clmn.relname, result);        //update relation name to result
+                    clmn.attposition = position++;       //set position after rel1 columns
+                    columns[columnsize++] = clmn;   //add to columns array
+                }
+                break;
+            }
+        }
+    }
+
+    char rel1tuple[RECSIZE];
+    dbread_reset(rel1);                                //reset scan to start of rel1
+    while (dbread(rel1, rel1tuple)) {                     //for each tuple in rel1
+        char rel1buffer[MAXATTR][MAXNAME];
+        splitattrs(rel1tuple, rel1buffer);                     //split rel1 tuple into attrs
+
+        char rel2tuple[RECSIZE];
+        dbread_reset(rel2);                            //reset rel2 scan for each new rel1 tuple
+        while (dbread(rel2, rel2tuple)) {                 //for each tuple in rel2
+            char rel2buffer[MAXATTR][MAXNAME];
+            splitattrs(rel2tuple, rel2buffer);                 //split rel2 tuple into attrs
+
+            int match = 1;
+            for (int k = 0; k < numofattr && match; k++) { //check all join attributes match
+                int rel1index = findattr(rel1, joinattributes[k]);    //find join attr position in rel1
+                int rel2index = findattr(rel2, joinattributes[k]);    //find join attr position in rel2
+                if (rel1index < 0 || rel2index < 0 || strcmp(rel1buffer[rel1index], rel2buffer[rel2index]) != 0) 
+                    match = 0; //values differ - no match 
+            }
+            if (!match) continue;                   //skip rel2 tuple if join attrs don't match
+
+            char resultbuffer[MAXATTR][MAXNAME]; 
+            int col = 0;
+            for (int k = 0; k < relation1->attsize; k++)     //add all rel1 attrs to result
+                strncpy(resultbuffer[col++], rel1buffer[k], MAXNAME-1);
+            for (int k = 0; k < relation2->attsize; k++) {   //add non-join rel2 attrs to result
+                int isjoin = 0;
+                for (int j = 0; j < columnsize; j++)
+                    if (strcmp(columns[j].relname,rel2) == 0 && columns[j].attposition == k) {
+                        for (int m = 0; m < numofattr; m++){      //check if this rel2 attr is a join attr
+                            if (!strcmp(columns[j].attname,joinattributes[m])) 
+                                isjoin=1;
+                        }
+                        break;
+                    }
+                if (!isjoin)
+                    strncpy(resultbuffer[col++], rel2buffer[k], MAXNAME-1); //only add non-join fields
+            }
+            char output[RECSIZE]; 
+            output[0] = 0;          //clear output buffer
+            joinattrs(resultbuffer, numofjoinattr, output);                  //join result attr into tuple string
+            dbwrite(result, output);                         //write joined tuple to result relation
+        }
+    }
 }
 
 int main(){
