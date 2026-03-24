@@ -748,10 +748,9 @@ void naturaljoin() {                                    //create a new derived r
     char q[MAXNAME];
     char result[MAXNAME]; 
     int numofattr;
-    int n = scanf("%11s %11s %11s %d", p, q, result, &numofattr); //read two relations, result name and number of join attrs
+    scanf("%11s %11s %11s %d", p, q, result, &numofattr); //read two relations, result name and number of join attrs
 
     catalog_t *relation1 = findname(p);                 //find relation rel1 in catalog
-    catalog_t *relation2 = findname(q);                 //find relation rel2 in catalog
 
     char joinedattributes[MAXATTR][MAXNAME];
 
