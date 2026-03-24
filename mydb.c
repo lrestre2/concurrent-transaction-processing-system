@@ -743,83 +743,83 @@ int isjoinattr(char *attname, char joinedattributes[][MAXNAME], int numofattr) {
     return 0;                                           //else return 0 for non-join
 }
 
-// void naturaljoin() {                                    //create a new derived relation r which is the natural join of the relation p and q
-//     char p[MAXNAME];
-//     char q[MAXNAME];
-//     char result[MAXNAME]; 
-//     int numofattr;
-//     scanf("%s %s %s %d", p, q, result, &numofattr);     //read two relations, result name and number of join attrs
+void naturaljoin() {                                    //create a new derived relation r which is the natural join of the relation p and q
+    char p[MAXNAME];
+    char q[MAXNAME];
+    char result[MAXNAME]; 
+    int numofattr;
+    int n = scanf("%11s %11s %11s %d", p, q, result, &numofattr); //read two relations, result name and number of join attrs
 
-//     char joinedattributes[MAXATTR][MAXNAME];
+    catalog_t *relation1 = findname(p);                 //find relation rel1 in catalog
+    catalog_t *relation2 = findname(q);                 //find relation rel2 in catalog
 
-//     for (int i = 0; i < numofattr; i++)                 //loop through all attributes
-//         scanf("%s", joinedattributes[i]);               //read each join attribute name into the buffer
+    char joinedattributes[MAXATTR][MAXNAME];
 
-//     catalog_t *relation1 = findname(p);                 //find relation rel1 in catalog
-//     //catalog_t *relation2 = findname(q);                 //find relation rel2 in catalog
+    for (int i = 0; i < numofattr; i++)                 //loop through all attributes
+        scanf("%s", joinedattributes[i]);               //read each join attribute name into the buffer
 
-//     int numofjoinattr = relation1->attsize;             //start by counting attributes of rel1
+    int numofjoinattr = relation1->attsize;             //start by counting attributes of rel1
 
-//     for (int i = 0; i < columnsize; i++){
-//         if (strcmp(columns[i].relname, q) == 0 && isjoinattr(columns[i].attname, joinedattributes, numofattr) == 0) //if the relation name match and the attributes in rel2 are non-joint
-//             numofjoinattr++;                            //add count to join attrs
-//     }
+    for (int i = 0; i < columnsize; i++){
+        if (strcmp(columns[i].relname, q) == 0 && isjoinattr(columns[i].attname, joinedattributes, numofattr) == 0) //if the relation name match and the attributes in rel2 are non-joint
+            numofjoinattr++;                            //add count to join attrs
+    }
+    
+    derivedrel(result, numofjoinattr, 1);               //create derived relation - result with correct number of attrs
+    copycolumns(p, result);                             //add all of rel1 columns to result first
 
-//     derivedrel(result, numofjoinattr, 1);               //create derived relation - result with correct number of attrs
-//     copycolumns(p, result);                             //add all of rel1 columns to result first
+    int position = relation1->attsize;                  //next available position after rel1 columns in the result relation
+    int cpysize = columnsize;                           //copy column size as it changes when adding columns
+    for (int i = 0; i < cpysize; i++) {                 //add all non-join columns from rel2
+        if (strcmp(columns[i].relname, q) == 0 && isjoinattr(columns[i].attname, joinedattributes, numofattr) == 0) { //if the relation name match and the attributes in rel2 are non-joint
+            column_t clmn = columns[i];                 //copy the column entry
+            strcpy(clmn.relname, result);               //update relation name to result
+            clmn.attposition = position++;              //set position to continue after rel1 columns
+            columns[columnsize++] = clmn;               //add to columns array
+        }
+    }
 
-//     int position = relation1->attsize;                  //next available position after rel1 columns in the result relation
-//     int cpysize = columnsize;                           //copy column size as it changes when adding columns
-//     for (int i = 0; i < cpysize; i++) {                 //add all non-join columns from rel2
-//         if (strcmp(columns[i].relname, q) == 0 && isjoinattr(columns[i].attname, joinedattributes, numofattr) == 0) { //if the relation name match and the attributes in rel2 are non-joint
-//             column_t clmn = columns[i];                 //copy the column entry
-//             strcpy(clmn.relname, result);               //update relation name to result
-//             clmn.attposition = position++;              //set position to continue after rel1 columns
-//             columns[columnsize++] = clmn;               //add to columns array
-//         }
-//     }
+    char ptuple[RECSIZE];
+    dbreset(p);                                         //reset scan to start of rel1
+    while (dbread(p, ptuple)) {                         //for each tuple in rel1
+        char pbuffer[MAXATTR][MAXNAME];
+        splitattrs(ptuple, pbuffer);                    //split rel1 tuple into attrs
 
-//     char ptuple[RECSIZE];
-//     dbreset(p);                                         //reset scan to start of rel1
-//     while (dbread(p, ptuple)) {                         //for each tuple in rel1
-//         char pbuffer[MAXATTR][MAXNAME];
-//         splitattrs(ptuple, pbuffer);                    //split rel1 tuple into attrs
+        char qtuple[RECSIZE];
+        dbreset(q);                                     //reset rel2 scan for each new rel1 tuple
+        while (dbread(q, qtuple)) {                     //for each tuple in rel2
+            char qbuffer[MAXATTR][MAXNAME];
+            splitattrs(qtuple, qbuffer);                //split rel2 tuple into attrs
 
-//         char qtuple[RECSIZE];
-//         dbreset(q);                                     //reset rel2 scan for each new rel1 tuple
-
-//         while (dbread(q, qtuple)) {                     //for each tuple in rel2
-//             char qbuffer[MAXATTR][MAXNAME];
-//             splitattrs(qtuple, qbuffer);                //split rel2 tuple into attrs
-
-//             int match = 1;
-//             for (int k = 0; k < numofattr && match; k++) { //check through all the join attributes 
-//                 int pindex = findattr(p, joinedattributes[k]); //find join attr position in rel1
-//                 int qindex = findattr(q, joinedattributes[k]); //find join attr position in rel2
+            int match = 1;
+            for (int k = 0; k < numofattr && match; k++) { //check through all the join attributes 
+                int pindex = findattr(p, joinedattributes[k]); //find join attr position in rel1
+                int qindex = findattr(q, joinedattributes[k]); //find join attr position in rel2
                 
-//                 if (strcmp(pbuffer[pindex], qbuffer[qindex]) != 0) //if attributes in relations differ - no match 
-//                     match = 0; 
-//             }
-//             if (!match) continue;                       //if no matching attributes skip 
+                if (strcmp(pbuffer[pindex], qbuffer[qindex]) != 0) //if attributes in relations differ - no match 
+                    match = 0; 
+            }
 
-//             char resultbuffer[MAXATTR][MAXNAME];
-//             int col = 0;
-//             for (int k = 0; k < relation1->attsize; k++) //add all join attrs from rel1 to result buffer
-//                 strncpy(resultbuffer[col++], pbuffer[k], MAXNAME-1);
+            if (!match) 
+                continue;                               //if no matching attributes skip 
 
-//             for (int i = 0; i < columnsize; i++){
-//                 if (strcmp(columns[i].relname, q) == 0 && isjoinattr(columns[i].attname, joinedattributes, numofattr) == 0) //if the relation name match and the attributes in rel2 are non-joint
-//                     strncpy(resultbuffer[col++], qbuffer[columns[i].attposition], MAXNAME-1); //add to result buffer
-//             }
+            char resultbuffer[MAXATTR][MAXNAME];
+            int col = 0;
+            for (int k = 0; k < relation1->attsize; k++) //add all join attrs from rel1 to result buffer
+                strncpy(resultbuffer[col++], pbuffer[k], MAXNAME-1);
 
-//             char output[RECSIZE]; 
-//             output[0] = 0;                              //clear output buffer
-//             joinattrs(resultbuffer, numofjoinattr, output); //join result attr into tuple string
-//             dbwrite(result, output);                    //write joined tuple to disk
-//         }
-//     }
-// }
+            for (int i = 0; i < columnsize; i++){
+                if (strcmp(columns[i].relname, q) == 0 && isjoinattr(columns[i].attname, joinedattributes, numofattr) == 0) //if the relation name match and the attributes in rel2 are non-joint
+                    strncpy(resultbuffer[col++], qbuffer[columns[i].attposition], MAXNAME-1); //add to result buffer
+            }
 
+            char output[RECSIZE]; 
+            output[0] = 0;                              //clear output buffer
+            joinattrs(resultbuffer, numofjoinattr, output); //join result attr into tuple string
+            dbwrite(result, output);                    //write joined tuple to disk
+        }
+    }
+}
 
 int main(){
     disksetup();
