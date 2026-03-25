@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 #define RECSIZE 63              //each tuple has 63 bytes (64 - 1 for flag)
 #define BLKSIZE 256             //each disk block has 256 bytes
@@ -10,8 +11,8 @@
 #define OVBLKMAX 4              //base relations can have max 4 overflow blocks
 
 #define MAXATTR 16              //max 16 attributes for relation
-//#define MAXNAME 9               //8 chars + \0 for the name of relation
-#define MAXNAME 12 
+#define MAXNAME 9               //8 chars + \0 for the name of relation
+//#define MAXNAME 12 
 #define MAXRELATIONS 16         //max number of relations
 
 typedef struct slot{            //slot inside disk block
@@ -39,13 +40,55 @@ typedef struct {                //column to metadata - hold one entry per attrib
     int attposition;
 } column_t;
 
-catalog_t catalog[MAXRELATIONS];    //catalog has 16 relations
-column_t columns[MAXRELATIONS * MAXATTR];   //there are 16*16 columns for each attribute in each relation
+catalog_t catalog[MAXRELATIONS];//catalog has 16 relations
+column_t columns[MAXRELATIONS * MAXATTR]; //there are 16*16 columns for each attribute in each relation
 
 int catalogsize = 0;
 int columnsize = 0;
 
-int currslot[MAXRELATIONS];         //for sequentials scans to start from the position the last scan ended
+int currslot[MAXRELATIONS];     //for sequentials scans to start from the position the last scan ended
+
+static int readtoken(char *output, int size){
+    int ch;
+    int i = 0;
+    if(size == 0)
+        return 0;
+
+    while(1){                      
+        ch = getchar();             //read one char
+        if (ch == EOF){             //if end of input
+            output[0] = '\0';       //add \0 to the end of word
+            return 0;               //no token
+        }
+        if(!isspace((unsigned char)ch))     //if char not space
+            break;                          //break
+    }
+
+    while(ch != EOF && !isspace((unsigned char)ch)){ //while not end of input or space
+        if(i + 1 < size)                    //if not the last char 
+            output[i++] = (char)ch;         //add char to array
+        ch = getchar();                     //get another char
+    }
+
+    output[i] = '\0';                       //add \0 to the end of token
+    return 1;
+}
+
+static int readint(int *val){
+    char token[20];
+    if(!readtoken(token, sizeof(token)))    //if no token read
+        return 0;                           //return 0
+    *val = atoi(token);                     //else convert from char to int and store int in val
+    return 1;
+}
+
+static int readchar(char *val){               
+    char token[20];
+    if (!readtoken(token, sizeof(token)))   //if no token read
+        return 0;                           //return 0
+    *val = token[0];                        //else store char in val
+    return 1;
+}
 
 void diskread(int blocknum, char *buffer) {
     for (int i = 0; i < BLKSIZE; i++)       //loop through the whole block
@@ -57,7 +100,7 @@ void diskwrite(int blocknum, char *buffer) {
         disk[blocknum][i] = buffer[i];      //write each byte from buffer to disk
 }
 
-int allocateblock() {                      //find the next free block in bitmap and mark it occupied
+int allocateblock() {                       //find the next free block in bitmap and mark it occupied
     for (int i = 3; i < DISKSIZE; i++)      //loop through every block
         if (!bitmapblk[i]) {                //if the block is empty - 0
             bitmapblk[i] = 1;               //mark it used - 1
@@ -309,7 +352,9 @@ void create(){                                      //for CR command
     int n;                                          //number of attributes
     int k;                                          //primary key
 
-    scanf("%s %d %d",r,&n,&k);                      //scan from input
+    readtoken(r, sizeof(r));                        //read from input
+    readint(&n);
+    readint(&k);
 
     catalog_t ctlog;                                //create catalog entry
     strcpy(ctlog.relname, r);                       //assign the values to catalog entry
@@ -328,7 +373,8 @@ void create(){                                      //for CR command
         char name[MAXNAME];
         char domain;
     
-        scanf("%s %c", name, &domain);              //read the name and domain for relation from input
+        readtoken(name, sizeof(name));              //read the name and domain for relation from input
+        readchar(&domain);
 
         column_t clmn;                              //create column entry
 
@@ -346,7 +392,7 @@ void create(){                                      //for CR command
 
 void delete_func() {                                //delete the relation named r
     char r[MAXNAME];
-    scanf("%s", r);                                 //scan the relation name from input
+    readtoken(r, sizeof(r));                        //read the relation name from input
     dbclose(r);                                     //flush data to disk before deleting
     dbdelete(r);                                    //delete the relation
 }
@@ -383,7 +429,7 @@ void readtuple(char *relname, char *tuple) {        //read one tuple from input 
     catalog_t *relation = findname(relname);        //finds the relation by name
     char buffer[MAXATTR][MAXNAME];                  //allocate buffer
     for (int i = 0; i < relation->attsize; i++)     //for all the attributes in the relation 
-        scanf("%s", buffer[i]);                     //read each attribute into buffer
+        readtoken(buffer[i], sizeof(buffer[i]));    //read each attribute into buffer
     tuple[0] = 0;                                   //clear tuple string
     joinattrs(buffer, relation->attsize, tuple);    //call joinattrs to join attributes into one tuple
 }
@@ -391,7 +437,8 @@ void readtuple(char *relname, char *tuple) {        //read one tuple from input 
 void insert() {                                     //insert given n tuples in the base relation named r
     char r[MAXNAME];
     int n;                                          
-    scanf("%s %d", r, &n);                          //read relation name and number of tuples to insert from input
+    readtoken(r, sizeof(r));                        //read relation name and number of tuples to insert from input
+    readint(&n);
 
     for (int i = 0; i < n; i++) {                   //for each tuple
         char tuple[RECSIZE];                        //create tuple 
@@ -410,11 +457,12 @@ void insert() {                                     //insert given n tuples in t
 void remove_func() {                                //remove from the base relation r, n tuples specified by their primary key
     char r[MAXNAME];                        
     int n;
-    scanf("%s %d", r, &n);                          //read relation name and number of tuples to insert from input
+    readtoken(r, sizeof(r));                        //read relation name and number of tuples to insert from input
+    readint(&n);
 
     for (int i = 0; i < n; i++) {                   //for each tuple
         char key[MAXNAME];                  
-        scanf("%s", key);                           //read the key for the tuple
+        readtoken(key, sizeof(key));                //read the key for the tuple
 
         char buffer[RECSIZE];                       //create buffer
         strncpy(buffer, key, MAXNAME-1);            //copy key into the buffer so it's the same size 
@@ -431,7 +479,8 @@ void remove_func() {                                //remove from the base relat
 void update() {                                     //update the base relation r by replacing n existing tuples by the given n tuples
     char r[MAXNAME];
     int n;  
-    scanf("%s %d", r, &n);                          //read relation name and number of tuples to insert from input
+    readtoken(r, sizeof(r));                        //read relation name and number of tuples to insert from input
+    readint(&n);
 
     for (int i = 0; i < n; i++) {                   //for each tuple
         char tuple[RECSIZE];                        //create buffer
@@ -451,7 +500,7 @@ void update() {                                     //update the base relation r
 
 void print() {                                      //print the relation r on the standard output device in the following format
     char r[MAXNAME];
-    scanf("%11s", r);                               //scan the relation name from input
+    readtoken(r, sizeof(r));                        //read the relation name from input
     //scanf("%8s", r);                                //scan the relation name from input
 
     catalog_t *relation = findname(r);              //find the name of the relation in the catalog
@@ -520,7 +569,9 @@ void union_func() {                                     //create a new derived r
     char p[MAXNAME];                                    //first relation 
     char q[MAXNAME];                                    //second relation 
     char result[MAXNAME];                               //resulting relation
-    scanf("%s %s %s", p, q, result);                    //read the two relations and result name from input
+    readtoken(p, sizeof(p));                            //read the two relations and result name from input
+    readtoken(q, sizeof(q));
+    readtoken(result, sizeof(result));
     
     catalog_t *relation1 = findname(p);                 //find first relation in catalog
     derivedrel(result, relation1->attsize, 1);          //create result relation with same number of attrs as first relation
@@ -574,7 +625,9 @@ void difference() {                                     //create a new derived r
     char p[MAXNAME];                                    //first relation 
     char q[MAXNAME];                                    //second relation 
     char result[MAXNAME];                               //resulting relation
-    scanf("%s %s %s", p, q, result);                    //read the two relations and result name
+    readtoken(p, sizeof(p));                            //read the two relations and result name
+    readtoken(q, sizeof(q));
+    readtoken(result, sizeof(result));
 
     catalog_t *relation1 = findname(p);                 //find 1st relation in catalog
     catalog_t *relation2 = findname(q);                 //find 2nd relation in catalog
@@ -610,12 +663,14 @@ void projection() {                                     //create a new derived r
     char p[MAXNAME];
     char result[MAXNAME]; 
     int numofattr;
-    scanf("%s %s %d", p, result, &numofattr);           //read 1st relation, result name and number of attributes
+    readtoken(p, sizeof(p));                            //read 1st relation, result name and number of attributes
+    readtoken(result, sizeof(result));
+    readint(&numofattr);
 
     char attnames[MAXATTR][MAXNAME];
 
     for (int i = 0; i < numofattr; i++) 
-        scanf("%s", attnames[i]);                       //read each attribute name to buffer
+        readtoken(attnames[i], sizeof(attnames[i]));    //read each attribute name to buffer
 
     derivedrel(result, numofattr, 1);                   //create derived relation - result with numofattr attributes and kind 1 for derived
 
@@ -666,14 +721,19 @@ void selection() {                                      //create a new derived r
     char p[MAXNAME];
     char result[MAXNAME]; 
     int numofcond;
-    scanf("%s %s %d", p, result, &numofcond);           //read relation, result name and number of conditions
+    readtoken(p, sizeof(p));                            //read relation, result name and number of conditions
+    readtoken(result, sizeof(result));
+    readint(&numofcond);
 
     char attnames[MAXATTR][MAXNAME];
     char operators[MAXATTR][MAXNAME];
     char vals[MAXATTR][MAXNAME];
 
-    for (int i = 0; i < numofcond; i++)                 //for each condition
-        scanf("%s %s %s", attnames[i], operators[i], vals[i]); //read attribute, operator and value
+    for (int i = 0; i < numofcond; i++) {               //for each condition
+        readtoken(attnames[i], sizeof(attnames[i]));    //read attribute, operator and value
+        readtoken(operators[i], sizeof(operators[i]));
+        readtoken(vals[i], sizeof(vals[i]));
+    }
     catalog_t *relation1 = findname(p);                 //find relation in catalog by name
 
     derivedrel(result, relation1->attsize, 1);          //create derived relation - result with numofattr attributes
@@ -748,14 +808,17 @@ void naturaljoin() {                                    //create a new derived r
     char q[MAXNAME];
     char result[MAXNAME]; 
     int numofattr;
-    scanf("%11s %11s %11s %d", p, q, result, &numofattr); //read two relations, result name and number of join attrs
+    readtoken(p, sizeof(p));                            //read two relations, result name and number of join attrs
+    readtoken(q, sizeof(q));
+    readtoken(result, sizeof(result));
+    readint(&numofattr);
 
     catalog_t *relation1 = findname(p);                 //find relation rel1 in catalog
 
     char joinedattributes[MAXATTR][MAXNAME];
 
     for (int i = 0; i < numofattr; i++)                 //loop through all attributes
-        scanf("%s", joinedattributes[i]);               //read each join attribute name into the buffer
+        readtoken(joinedattributes[i], sizeof(joinedattributes[i])); //read each join attribute name into the buffer
 
     int numofjoinattr = relation1->attsize;             //start by counting attributes of rel1
 
@@ -824,7 +887,7 @@ int main(){
     disksetup();
     char command[8];
 
-    while(scanf("%s",command) != EOF){
+    while(readtoken(command, sizeof(command))){
 
         if(strcmp(command, "CR") == 0)
             create();
