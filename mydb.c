@@ -16,8 +16,8 @@
  * to store metadata about all relations. Storage management uses a 
  * simulated disk with 256 blocks (256 bytes each) and a bitmap for 
  * block allocation. Base relations are stored using hash file 
- * organisation with 16 data blocks and 4 overflow blocks, while 
- * derived relations use heap file organisation with sequential storage.
+ * organization with 16 data blocks and 4 overflow blocks, while 
+ * derived relations use heap file organization with sequential storage.
  *
  * The system accepts commands from standard input in a two-character 
  * verb format:
@@ -33,11 +33,8 @@
  *   DF - Difference operation
  *   NJ - Natural join operation
  *
- * Buffer management maintains up to 6 data blocks and 3 header blocks 
- * in memory simultaneously to simulate limited main memory constraints.
- *
  * COMPILE: gcc -Wall -o mydb mydb.c
- * RUN: ./mydb < mydb.in > mydb.out (having an input file)
+ * RUN: ./mydb < mydb.in
  *
  * NOTES: 
  *   - Input commands must follow the specified format exactly
@@ -65,11 +62,6 @@ typedef struct slot{            //slot inside disk block
     char flag;                  //0 - slot empty, 1 - slot full
     char tuple[RECSIZE];        //63 bytes
 } slot_t;
-
-typedef struct {
-    int blocks[BLKMAX];
-    int ovblocks[OVBLKMAX];
-} header_t;
 
 slot_t datablk[BLKFAC];         //each datablock has 4 slots
 char bitmapblk[DISKSIZE];       //determines if certain block is in use
@@ -165,13 +157,10 @@ int hashkey(char *tuple) {
     for(int i = 0; tuple[i] != ' ' && tuple[i] != 0; i ++)  //loop until space or end of tuple 
         sum += tuple[i];                    //sum up all the characters and mod by 16 to find hashed key
     return sum % BLKMAX;
-}int is_dict(char *name) {
-    return strcmp(name, "catalog") == 0 || strcmp(name, "columns") == 0;
 }
 
 void disksetup() {                          //set up the disk
     bitmapblk[0] = bitmapblk[1] = bitmapblk[2] = 1; //allocate bits 0, 1, 2 for bitmap, catalog and column header
-    memset(currslot, 0, sizeof(currslot));
 }
 
 catalog_t* findname(char *name){            //find the relation in the catalog by name
@@ -196,16 +185,14 @@ void dbopen(char *relname, char *headerbuffer) {    //load header block into buf
 }
 
 void dbcreate(char *relname, char *headerbuffer) {
-    int headerblock = allocateblock();                   //find free block and mark it used - store block num in header
+    int header = allocateblock();                   //find free block and mark it used - store block num in header
+    diskwrite(header, headerbuffer);                //write relation's header from buffer to the block on disk
 
-    catalog_t *relation = findname(relname);
-    relation->relptr = headerblock;
+    for (int i = 0; i < BLKMAX + OVBLKMAX; i++)     //allocate blocks on disk for tuples + for overflow of the relation
+        allocateblock();
 
-    header_t *hdr = (header_t *)headerbuffer;
-    for (int i = 0; i < BLKMAX; i++)    hdr->blocks[i] = -1;
-    for (int i = 0; i < OVBLKMAX; i++)    hdr->ovblocks[i] = -1;
-
-    diskwrite(headerblock, headerbuffer);                     //make relation's ptr point to the header
+    catalog_t *relation = findname(relname);        //find the relation by name
+    relation->relptr = header;                      //make relation's ptr point to the header
 }
 
 void dbreset(char *relname) {
@@ -215,77 +202,54 @@ void dbreset(char *relname) {
 }
 
 int dbread(char *relname, char *tuple) {            //read the next tuple into buffer 
-    int index = catalogindex(relname);
-    catalog_t *relation = &catalog[index];
+    int index = catalogindex(relname);              //get the index of the current relation by relname
+    catalog_t *relation = &catalog[index];          //get the pointer to the catalog entry for the relation at the specified index
 
-    // Read header once per call (currslot tells us where we left off)
-    char headerbuf[BLKSIZE];
-    diskread(relation->relptr, headerbuf);
-    header_t *hdr = (header_t *)headerbuf;
+    int total;
+    if(relation->kind == 0)                         //if kind is 0 it's a base relation - it has max blocks + overflow
+        total = BLKMAX + OVBLKMAX;          
+    else                                            //if kind is 1 it's a deriived relation - it has just max blocks
+        total = BLKMAX;                         
+    
+    int totalslots = total * BLKFAC;                //the total number of slots that need to be scanned - total blocks * 4 slots/block
 
-    int total = (relation->kind == 0) ? BLKMAX + OVBLKMAX : BLKMAX;
-    int totalslots = total * BLKFAC;
+    while(currslot[index] < totalslots) {           //for every slot in every block
+        int blocknum = currslot[index] / BLKFAC;    //to get block number divide the currslot by the number of slots in the block
+        int slotnum = currslot[index] % BLKFAC;     //to get slot number mod the currslot by the number of slots in the block
+        currslot[index]++;                          //move to the next slot
 
-    while (currslot[index] < totalslots) {
-        int blockindex = currslot[index] / BLKFAC;
-        int slotnum    = currslot[index] % BLKFAC;
-        currslot[index]++;
+        char buffer[BLKSIZE];                       //allocate buffer
+        diskread(relation->relptr + 1 + blocknum, buffer); //read the block into buffer - data starts at relprt+1 + the specific block num
+        slot_t *slots = (slot_t *)buffer;           //cast to slot_t in order to use .flag
 
-        // Look up the actual block number from the header
-        int blocknum;
-        if (blockindex < BLKMAX)
-            blocknum = hdr->blocks[blockindex];
-        else
-            blocknum = hdr->ovblocks[blockindex - BLKMAX];
-
-        if (blocknum == -1) continue;  // this bucket/slot was never allocated
-
-        char buffer[BLKSIZE];
-        diskread(blocknum, buffer);
-        slot_t *slots = (slot_t *)buffer;
-
-        if (slots[slotnum].flag == 1) {
-            strncpy(tuple, slots[slotnum].tuple, RECSIZE - 1);
-            return 1;
+        if (slots[slotnum].flag == 1) {             //if the slot at the specifc slot num has flag 1 = occupied
+            strncpy(tuple, slots[slotnum].tuple, RECSIZE - 1);  //copy the tuple into buffer - RECSIZE-1 for \0
+            return 1;                               //return 1 if tuple is found
         }
     }
-    return 0;
+    return 0;                                       //return 0 when not found    
 }
 
 int dbwrite(char *relname, char *tuple) {           //writes the tuple into relation
-    catalog_t *relation = findname(relname);
+    catalog_t *relation = findname(relname);        //find the relation by name
+    char buffer[BLKSIZE];                           //allocate buffer
 
-    char headerbuf[BLKSIZE];
-    diskread(relation->relptr, headerbuf);
-    header_t *hdr = (header_t *)headerbuf;
+    for (int i = 0; i< BLKMAX; i++) {               //look for empty slot in all blocks
+        int blocknum = relation->relptr + 1 + i;    //get the block number - data starts at relptr + 1 + the index of the block
+        diskread(blocknum, buffer);                 //read the block from disk into buffer
+        slot_t *slots = (slot_t *)buffer;           //cast to slot_t in order to use .flag
 
-    // Search existing blocks for a free slot
-    for (int i = 0; i < BLKMAX; i++) {
-        if (hdr->blocks[i] == -1) {
-            // Allocate a new block here
-            int newblock = allocateblock();
-            char empty[BLKSIZE];
-            memset(empty, 0, BLKSIZE);
-            diskwrite(newblock, empty);
-            hdr->blocks[i] = newblock;
-            diskwrite(relation->relptr, headerbuf);
-        }
-
-        char buffer[BLKSIZE];
-        diskread(hdr->blocks[i], buffer);
-        slot_t *slots = (slot_t *)buffer;
-
-        for (int j = 0; j < BLKFAC; j++) {
-            if (slots[j].flag == 0) {
-                slots[j].flag = 1;
-                strncpy(slots[j].tuple, tuple, RECSIZE - 1);
-                diskwrite(hdr->blocks[i], buffer);
-                relation->relsize++;
-                return 1;
+        for (int j = 0; j < BLKFAC; j++) {          //go through all the slots in the block
+            if (slots[j].flag == 0) {               //if the slot has flag 0 = empty
+                slots[j].flag = 1;                  //mark occupied
+                strncpy(slots[j].tuple, tuple, RECSIZE-1); //copy the tuple into the slot 
+                diskwrite(blocknum, buffer);        //save the change back to disk
+                relation->relsize++;                //increase the size of the relation
+                return 1;                           //return 1 if tuple was inserted
             }
         }
     }
-    return 0;
+    return 0;                                       //else tuple not inserted
 }
 
 int keyhit(char *existingtuple, char *key) {
@@ -296,40 +260,30 @@ int keyhit(char *existingtuple, char *key) {
     return strncmp(existingtuple, key, size) == 0;      //compare the key with the exisiting tuple
 }
 
-int dbget(char *relname, char *tuple, int *found_block) {             //function to retrieve tuple with a key
-    catalog_t *relation = findname(relname);
-
-    // Read header
-    char headerbuf[BLKSIZE];
-    diskread(relation->relptr, headerbuf);
-    header_t *hdr = (header_t *)headerbuf;
-
-    int hash = hashkey(tuple);
-    if (hdr->blocks[hash] == -1) return 0;  // bucket was never written to
-
-    // Search primary block
-    char buffer[BLKSIZE];
-    diskread(hdr->blocks[hash], buffer);
-    slot_t *slots = (slot_t *)buffer;
-
-    for (int i = 0; i < BLKFAC; i++) {
-        if (slots[i].flag && keyhit(slots[i].tuple, tuple)) {
-            strncpy(tuple, slots[i].tuple, RECSIZE - 1);
-            if (found_block) *found_block = hdr->blocks[hash];
-            return i + 1;
+int dbget(char *relname, char *tuple) {             //function to retrieve tuple with a key
+    catalog_t *relation = findname(relname);        //find the relation by name
+    int hash = hashkey(tuple);                      //get the key with hash function
+    int blocknum = relation->relptr + 1 + hash;     //get the block number - starts at relptr + 1 + the hashed key
+    char buffer[BLKSIZE];                           //allocate buffer
+    diskread(blocknum, buffer);                     //read the block from disk into buffer
+    slot_t *slots = (slot_t *)buffer;               
+ 
+    for (int i = 0; i < BLKFAC; i++) {              //go through all the slots in the block
+        if (slots[i].flag && keyhit(slots[i].tuple, tuple)) {   //if the slot is occupied and the keys match
+            strncpy(tuple, slots[i].tuple, RECSIZE-1);          //copy the tuple into the slot
+            return i + 1;                                       //return the slot 
         }
     }
 
-    // Search overflow blocks
-    for (int j = 0; j < OVBLKMAX; j++) {
-        if (hdr->ovblocks[j] == -1) continue;
-        diskread(hdr->ovblocks[j], buffer);
+    for (int j = 0; j < OVBLKMAX; j++) {                        //if tuple not found in the block check overflow blocks
+        blocknum = relation->relptr + 1 + BLKMAX + j;           //overflow blocks start after blkmax blocks
+        diskread(blocknum, buffer);                             //read the overflow block into buffer
         slots = (slot_t *)buffer;
-        for (int i = 0; i < BLKFAC; i++) {
-            if (slots[i].flag && keyhit(slots[i].tuple, tuple)) {
-                strncpy(tuple, slots[i].tuple, RECSIZE - 1);
-                if (found_block) *found_block = hdr->ovblocks[j];
-                return i + 1;
+
+        for (int i = 0; i < BLKFAC; i++) {                      //for every slot in the block
+            if (slots[i].flag && keyhit(slots[i].tuple, tuple)) { //if the slot is occupied and the keys match
+                strncpy(tuple, slots[i].tuple, RECSIZE-1);      //copy the tuple into the slot
+                return i + 1;                                   //return the slot
             }
         }
     }
@@ -338,58 +292,33 @@ int dbget(char *relname, char *tuple, int *found_block) {             //function
 
 void dbput(char *relname, char *tuple) {            //inserts the given tuple into a free slot in the data buffer and flushes the buffer
     catalog_t *relation = findname(relname);        //find the relation by name
-
-    /* read the header block */
-    char headerbuf[BLKSIZE];
-    diskread(relation->relptr, headerbuf);
-    header_t *hdr = (header_t *)headerbuf;
-
     int hash = hashkey(tuple);                      //get the key with hash function
-
-    /* if no block exists for this bucket, create one */
-    if (hdr->blocks[hash] == -1) {
-        int newblock = allocateblock();
-        char empty[BLKSIZE];
-        memset(empty, 0, BLKSIZE);
-        diskwrite(newblock, empty);
-        hdr->blocks[hash] = newblock;
-        diskwrite(relation->relptr, headerbuf);  // save updated header
-    }
-
-    /* try to insert in the primary block */
-    int blocknum = hdr->blocks[hash];
+    int blocknum = relation->relptr + 1 + hash;     //get the block number - starts at relptr + 1 + the hashed key
     char buffer[BLKSIZE];                           //allocate buffer
     diskread(blocknum, buffer);                     //read the block from disk into buffer
     slot_t *slots = (slot_t *)buffer;               
 
-    for (int i = 0; i < BLKFAC; i++) {
-        if (slots[i].flag == 0) {
-            slots[i].flag = 1;
-            strncpy(slots[i].tuple, tuple, RECSIZE - 1);
-            diskwrite(blocknum, buffer);
-            relation->relsize++;
+    for (int i = 0; i < BLKFAC; i++) {              //go through all the slots in the block
+        if (slots[i].flag == 0) {                   //if the slot has flag 0 - empty
+            slots[i].flag = 1;                      //mark the slot as used
+            strncpy(slots[i].tuple, tuple, RECSIZE-1); //copy the tuple into the slot
+            diskwrite(blocknum, buffer);            //save the modified block to the disk
+            relation->relsize++;                    //increase the size of relation
             return;
         }
     }
   
-    /* primary block full, then spill into overflow blocks */
-    for (int j = 0; j < OVBLKMAX; j++) {
-        if (hdr->ovblocks[j] == -1) {
-            int newblock = allocateblock();
-            char empty[BLKSIZE];
-            memset(empty, 0, BLKSIZE);
-            diskwrite(newblock, empty);
-            hdr->ovblocks[j] = newblock;
-            diskwrite(relation->relptr, headerbuf);  // save updated header
-        }
-        diskread(hdr->ovblocks[j], buffer);
+    for (int j = 0; j < OVBLKMAX; j++) {            //if tuple not found in the block check overflow blocks
+        blocknum = relation->relptr + 1 + BLKMAX + j; //overflow blocks start after blkmax blocks
+        diskread(blocknum, buffer);                 //read the overflow block into buffer
         slots = (slot_t *)buffer;
-        for (int i = 0; i < BLKFAC; i++) {
-            if (slots[i].flag == 0) {
-                slots[i].flag = 1;
-                strncpy(slots[i].tuple, tuple, RECSIZE - 1);
-                diskwrite(hdr->ovblocks[j], buffer);
-                relation->relsize++;
+
+        for (int i = 0; i < BLKFAC; i++) {          //go through all the slots in the block
+            if (slots[i].flag == 0) {               //if the slot has flag 0 - empty
+                slots[i].flag = 1;                  //mark the slot as used
+                strncpy(slots[i].tuple, tuple, RECSIZE-1);  //copy the tuple into the slot
+                diskwrite(blocknum, buffer);        //save the modified block to the disk
+                relation->relsize++;                //increase the size of relation
                 return;
             }
         }
@@ -459,9 +388,7 @@ void dbdelete(char *relname) {                              //function used to d
         }
     }
 }
-int is_dict(char *name) {
-    return strcmp(name, "catalog") == 0 || strcmp(name, "columns") == 0;
-}
+
 
 void create(){                                      //for CR command
     char r[MAXNAME];                                //relation
@@ -491,12 +418,6 @@ void create(){                                      //for CR command
     
         readtoken(name, sizeof(name));              //read the name and domain for relation from input
         readchar(&domain);
-
-        /* dictionary relation name check */
-        if (is_dict(r)) {
-            printf("Cannot create dictionary relation\n");
-            return;
-        }
 
         column_t clmn;                              //create column entry
 
@@ -568,7 +489,7 @@ void insert() {                                     //insert given n tuples in t
 
         char copy[RECSIZE];
         strncpy(copy, tuple, RECSIZE-1);            //copy tuple for dbget since it overwrites
-        if (dbget(r, copy, NULL)) {                       //check tuple with same key already exists
+        if (dbget(r, copy)) {                       //check tuple with same key already exists
             printf("Duplicated key\n");
             continue;                               //skip if duplicate
         }
@@ -589,7 +510,7 @@ void remove_func() {                                //remove from the base relat
         char buffer[RECSIZE];                       //create buffer
         strncpy(buffer, key, MAXNAME-1);            //copy key into the buffer so it's the same size 
 
-        int slot = dbget(r, buffer, NULL);                //find the slot in the relation based on the tuple key
+        int slot = dbget(r, buffer);                //find the slot in the relation based on the tuple key
         if (!slot) {                                //check if key exists
             printf("Key not found\n");
             continue;                               //skip if not found
@@ -611,7 +532,7 @@ void update() {                                     //update the base relation r
         char exstuple[RECSIZE];                     //for dbget to store the existing tuple
         strncpy(exstuple, tuple, RECSIZE-1);        //copy the tuple into the exstuple so it's the same size
 
-        int slot = dbget(r, exstuple, NULL);              //find the slot in the relation based on the existing tuple's key
+        int slot = dbget(r, exstuple);              //find the slot in the relation based on the existing tuple's key
         if (!slot) {                                //check if key exists
             printf("Key not found\n");
             continue;                               //skip if not found
@@ -762,7 +683,7 @@ void difference() {                                     //create a new derived r
         char pbuffer[MAXATTR][MAXNAME];
         splitattrs(tuple, pbuffer);                     //split tuple into attributes and copy into buffer
 
-        char qbuffer[MAXATTR][MAXNAME];memset(currslot, 0, sizeof(currslot));
+        char qbuffer[MAXATTR][MAXNAME];
         for (int i = 0; i < relation2->attsize; i++) {  //for each attribute index in 2nd relation
             for (int j = 0; j < columnsize; j++) {      //find attr at position i
                 if (strcmp(columns[j].relname, q) == 0 && columns[j].attposition == i) { //if name and attribute position match
@@ -776,7 +697,7 @@ void difference() {                                     //create a new derived r
         char output[RECSIZE]; 
         output[0] = 0;                                  //clear output buffer
         joinattrs(qbuffer, relation2->attsize, output); //join reordered attributes from 1st relation into tuple string
-        if (!dbget(q, output, NULL))                          
+        if (!dbget(q, output))                          
             dbwrite(result, tuple);                     //only add to result the attributes from p if not already in result from attributes in q
     }
 }
