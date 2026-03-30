@@ -46,6 +46,10 @@
 #include <string.h>
 #include <ctype.h>
 
+/* include mydb header file */
+#include <mydb.h>
+
+
 #define RECSIZE 63              //each tuple has 63 bytes (64 - 1 for flag)
 #define BLKSIZE 256             //each disk block has 256 bytes
 #define BLKFAC 4                //each block has 4 slots/tuples
