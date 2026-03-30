@@ -22,6 +22,9 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
+/* header file of database for disk functions */
+#include <mydb.h>
+
 /* define codes for various client requests*/
 #define READ_REQ    0
 #define WRITE_REQ   1
