@@ -59,7 +59,7 @@
 
 #define MAXATTR 16              //max 16 attributes for relation
 #define MAXNAME 9               //8 chars + \0 for the name of relation
-//#define MAXNAME 12 
+// #define MAXNAME 12 
 #define MAXRELATIONS 16         //max number of relations
 
 typedef struct slot{            //slot inside disk block
