@@ -238,7 +238,7 @@ static void send_transaction(transaction_info *transact){
             char transaction_token[10];                 //buffer for transaction token
             char command[10];                           //buffer for the command                   
 
-            if(sscanf(line, "%s %s", transaction_token, command) < 2){ 
+            if(sscanf(currline, "%s %s", transaction_token, command) < 2){ 
                 i++; 
                 continue;                               //if the line does not have two tokens skip it 
             }
@@ -253,7 +253,7 @@ static void send_transaction(transaction_info *transact){
                 int numattributes = 0;
                 int keysize = 0;           
 
-                sscanf(line, "%*s %*s %31s %d %d", relname, &numattributes, &keysize); //read relation name, num of attributes and key size
+                sscanf(currline, "%*s %*s %31s %d %d", relname, &numattributes, &keysize); //read relation name, num of attributes and key size
  
                 char full_command[BLKSIZE];             //full multiple line command
                 memset(full_command, 0, sizeof(full_command));    
@@ -273,7 +273,7 @@ static void send_transaction(transaction_info *transact){
                 char relname[10];                       
                 int num_rows = 0;                       //number of rows to insert
                 
-                sscanf(line, "%*s %*s %31s %d", relname, &num_rows);  //read relname and number of rows 
+                sscanf(currline, "%*s %*s %31s %d", relname, &num_rows);  //read relname and number of rows 
                        
                 char full_command[BLKSIZE];             //full multiple line command
                 memset(full_command, 0, sizeof(full_command));
@@ -288,10 +288,45 @@ static void send_transaction(transaction_info *transact){
                 i += 1 + num_rows;                          //move past header line and attr lines
                 continue;                                   //continue with next command      
             }
+
+            if(strcmp(command, "UP") == 0){             //update command
+                char relname[10];
+                int num_rows = 0;
+                sscanf(currline, "%*s %*s %s %d", relname, &num_rows);
+ 
+                char full_command[BLKSIZE];
+                memset(full_command, 0, sizeof(full_command));
+                
+                int offset = snprintf(full_command, BLKSIZE, "UP %s %d", relname, num_rows);
+ 
+                for(int j = 0; j < num_rows; j++)     
+                    offset += snprintf(full_command + offset, BLKSIZE - offset, "\n%s", input[i + 1 + j]);  //move to offset in buffer and write \n + the attribute line into buffer
+ 
+                send_command(transact->tid, full_command);  //send the command to the server
+                i += 1 + num_rows;                          //move past header line and attr lines
+                continue;
+            }
+ 
+            if(strcmp(command, "RM") == 0){             //remove command
+                char relname[10];
+                int num_keys = 0;
+                sscanf(currline, "%*s %*s %s %d", relname, &num_keys);
+ 
+                char full_command[BLKSIZE];
+                memset(full_command, 0, sizeof(full_command));
+                int offset = snprintf(full_command, BLKSIZE, "RM %s %d", relname, num_keys);
+ 
+                for(int j = 0; j < num_keys; j++)      
+                    offset += snprintf(full_command + offset, BLKSIZE - offset, "\n%s", input[i + 1 + j]);
+ 
+                send_command(transact->tid, full_command);
+                i += 1 + num_keys;                     
+                continue;
+            }
  
                                                             //the rest of commands are all one-line only so no need for special parsing like above
-            if (strcmp(command, "DE") == 0 || strcmp(command, "RM") == 0 || strcmp(command, "UP") == 0 || strcmp(command, "PR") == 0 || strcmp(command, "SL") == 0 || strcmp(command, "PJ") == 0 || strcmp(command, "UN") == 0 || strcmp(command, "DF") == 0 || strcmp(command, "NJ") == 0) {            
-                char *ptrindex = line;                      //pointer starting at the beginning of line
+            if (strcmp(command, "DE") == 0 || strcmp(command, "PR") == 0 || strcmp(command, "SL") == 0 || strcmp(command, "PJ") == 0 || strcmp(command, "UN") == 0 || strcmp(command, "DF") == 0 || strcmp(command, "NJ") == 0) {            
+                char *ptrindex = currline;                      //pointer starting at the beginning of line
 
                 while(*ptrindex && *ptrindex != ' ') 
                     ptrindex++;                             //skip transaction token eg. T12  
