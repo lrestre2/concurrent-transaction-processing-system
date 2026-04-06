@@ -15,7 +15,7 @@
 #define DISKSIZE 256                            //total number of disk blocks
 
 #define SERVER "127.0.0.1"                      //for local connection
-#define PORT 8080
+#define PORT 9538
 
 #define MAX_LINES 200                           //max lines to read from stdin
 #define MAX_LINE_LEN 500                        //max chars per line
@@ -323,9 +323,78 @@ static void send_transaction(transaction_info *transact){
                 i += 1 + num_keys;                     
                 continue;
             }
- 
-                                                            //the rest of commands are all one-line only so no need for special parsing like above
-            if (strcmp(command, "DE") == 0 || strcmp(command, "PR") == 0 || strcmp(command, "SL") == 0 || strcmp(command, "PJ") == 0 || strcmp(command, "UN") == 0 || strcmp(command, "DF") == 0 || strcmp(command, "NJ") == 0) {            
+
+            if(strcmp(command, "PJ") == 0){
+                char relname[10];
+                char resultname[10];
+                int num_attrs = 0;
+                sscanf(currline, "%*s %*s %s %s %d", relname, resultname, &num_attrs);
+
+                char full_command[BLKSIZE];
+                memset(full_command, 0, sizeof(full_command));
+                int offset = snprintf(full_command, BLKSIZE, "PJ %s %s %d", relname, resultname, num_attrs);
+
+                for(int j = 0; j < num_attrs; j++)
+                    offset += snprintf(full_command + offset, BLKSIZE - offset, "\n%s", input[i + 1 + j]);
+
+                send_command(transact->tid, full_command);
+                i += 1 + num_attrs;
+                continue;
+            }
+
+            if(strcmp(command, "NJ") == 0){
+                char relation1[10];
+                char relation2[10];
+                char resultname[10];
+                int num_attrs = 0;
+                sscanf(currline, "%*s %*s %s %s %s %d", relation1, relation2, resultname, &num_attrs);
+
+                char full_command[BLKSIZE];
+                memset(full_command, 0, sizeof(full_command));
+                int offset = snprintf(full_command, BLKSIZE, "NJ %s %s %s %d", relation1, relation2, resultname, num_attrs);
+
+                for(int j = 0; j < num_attrs; j++)
+                    offset += snprintf(full_command + offset, BLKSIZE - offset, "\n%s", input[i + 1 + j]);
+
+                send_command(transact->tid, full_command);
+                i += 1 + num_attrs;
+                continue;
+            }
+            
+            if(strcmp(command, "SL") == 0){
+                char relname[10];
+                char resultname[10];
+                int num_conds = 0;
+                sscanf(currline, "%*s %*s %s %s %d", relname, resultname, &num_conds);
+
+                char full_command[BLKSIZE];
+                memset(full_command, 0, sizeof(full_command));
+                int offset = snprintf(full_command, BLKSIZE, "SL %s %s %d", relname, resultname, num_conds);
+
+                for(int j = 0; j < num_conds; j++)
+                    offset += snprintf(full_command + offset, BLKSIZE - offset, "\n%s", input[i + 1 + j]);
+
+                send_command(transact->tid, full_command);
+                i += 1 + num_conds;
+                continue;
+            }
+
+            if(strcmp(command, "UN") == 0 || strcmp(command, "DF") == 0){
+                char relation1[10];
+                char relation2[10];
+                char resultname[10];
+                sscanf(currline, "%*s %*s %s %s %s", relation1, relation2, resultname);
+
+                char full_command[BLKSIZE];
+                memset(full_command, 0, sizeof(full_command));
+                snprintf(full_command, BLKSIZE, "%s %s %s %s", command, relation1, relation2, resultname);
+
+                send_command(transact->tid, full_command);
+                i++;
+                continue;
+            }
+    
+            if(strcmp(command, "DE") == 0 || strcmp(command, "PR") == 0){
                 char *ptrindex = currline;                      //pointer starting at the beginning of line
 
                 while(*ptrindex && *ptrindex != ' ') 
@@ -354,9 +423,7 @@ int main(int argc, char *argv[]){
     client_id = atoi(argv[1]);                  //client id is first argument - convert to int
 
     read_input();                               //read all lines from stdin into memory
-
     curr_client_transactions();                 //find which lines belong to this client
-
     connect_to_server();                        //open TCP connection to the serve
 
     printf("Client %d connected. %d transactions to execute.\n", client_id, num_transactions);
