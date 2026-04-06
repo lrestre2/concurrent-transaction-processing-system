@@ -490,7 +490,7 @@ int main(int argc, char *argv[]) {
     struct mq_attr attr;
     memset(&attr, 0, sizeof(attr));
 
-    attr.mq_maxmsg  = 64;
+    attr.mq_maxmsg  = 10;
     attr.mq_msgsize = sizeof(mq_msg_t);
 
     mq = mq_open(MQ_NAME, O_CREAT | O_RDWR, 0666, &attr);
