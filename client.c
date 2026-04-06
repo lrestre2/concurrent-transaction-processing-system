@@ -6,444 +6,371 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
-#define READ_REQ 0
-#define WRITE_REQ 1
+#define READ_REQ   0
+#define WRITE_REQ  1
 #define COMMIT_REQ 2
-#define SHUTDOWN 3
+#define SHUTDOWN   3
 
-#define BLKSIZE 256                             //size of a disk block in bytes
-#define DISKSIZE 256                            //total number of disk blocks
+#define BLKSIZE  256
+#define DISKSIZE 256
 
-#define SERVER "127.0.0.1"                      //for local connection
-#define PORT 9538
+#define SERVER "127.0.0.1"
+#define PORT   9538
 
-#define MAX_LINES 200                           //max lines to read from stdin
-#define MAX_LINE_LEN 500                        //max chars per line
+#define MAX_LINES    200
+#define MAX_LINE_LEN 500
 
-#define TRANSF_BLOCK (BLKSIZE - 1)              //designate the last block of the disk for sending commands to server
+#define TRANSF_BLOCK (BLKSIZE - 1)
 
 typedef struct{
-    int type;                                   //request type: READ_REQ, WRITE_REQ, etc.
-    int tid;                                    //transaction identifier
-    int blockno;                                //disk block number
-    char buffer[BLKSIZE];                       //data buffer for read/write operations
+    int  type;
+    int  tid;
+    int  blockno;
+    char buffer[BLKSIZE];
 } request_t;
 
 typedef struct{
-    int status;                                 //1 = success, 0 = failure
-    char buffer[BLKSIZE];                       //returned data for read operations
+    int  status;
+    char buffer[BLKSIZE];
 } response_t;
 
 typedef struct{
-    int active;                                 //1 if transaction is currently running
-    int tid;                                    //id of active transaction
-    int max_block_locked;                       //max block number locked in this transaction
-    int restart;                                //set to 1 when a lock-order violation occurs
-} transaction;
- 
-typedef struct{                                 //stores location of transactions in the input file
-    int start_line;                             //index of first command line
-    int end_line;                               //index of commit line
-    int tid;                                    //transaction id 
-} transaction_info;
+    int active;
+    int tid;
+    int max_block_locked;
+    int restart;
+} transaction_t;
 
-static int sock_fd = -1;                        //socket initialised to -1 - in the beginning not connected
-static int client_id;                           //client id
+typedef struct{
+    int start_line;
+    int end_line;
+    int tid;
+} transaction_info_t;
 
-static transaction curr_transaction;            
-static char input[MAX_LINES][MAX_LINE_LEN];     //all input stored in this buffer
-static int line = 0;                            //number of lines read
+static int sock_fd = -1;
+static int client_id;
 
-static transaction_info transactions[20];       //array of this client's transactions, max 20 transaction
-static int num_transactions = 0;                //num of transactions 
+static transaction_t      curr_transaction;
+static char               input[MAX_LINES][MAX_LINE_LEN];
+static int                num_lines = 0;
+
+static transaction_info_t transactions[20];
+static int                num_transactions = 0;
 
 static void connect_to_server(void){
-    sock_fd = socket(AF_INET, SOCK_STREAM, 0);  //create TCP socket - IPv4
-    if(sock_fd < 0){                            //if fail print error and exit
-        perror("socket"); 
-        exit(1); 
-    }
+    sock_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if(sock_fd < 0){ perror("socket"); exit(1); }
 
-    struct sockaddr_in addr;                    //holds server address
-    memset(&addr, 0, sizeof(addr));             //zero out the struct
-    addr.sin_family = AF_INET;                  //for IPv4
-    addr.sin_port = htons(PORT);                //convert port to network byte order
-    inet_pton(AF_INET, SERVER, &addr.sin_addr); //convert IP to binary
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port   = htons(PORT);
+    inet_pton(AF_INET, SERVER, &addr.sin_addr);
 
-    if(connect(sock_fd, (struct sockaddr *)&addr, sizeof(addr)) != 0){ //connect to server
-        perror("connect");                      //if not successfull print error and exit                      
-        exit(1);
+    if(connect(sock_fd, (struct sockaddr *)&addr, sizeof(addr)) != 0){
+        perror("connect"); exit(1);
     }
 }
 
 static response_t send_request(request_t *request){
     response_t response;
-    memset(&response, 0, sizeof(response));     //zero out response 
-
-    int sent = send(sock_fd, request, sizeof(*request), 0); //send the request
-
-    if(sent != (int)sizeof(*request)){          //if not all bytes sent - failure
-        printf("Send failed from client with id %d \n", client_id);
-        response.status = 0;
-        return response;
-    }
-
-    int n = recv(sock_fd, &response, sizeof(response), MSG_WAITALL); //block until all bytes arrive
-    if(n != (int)sizeof(response)){
-        printf("Receive failed from client with id %d \n", client_id);
-        response.status = 0;
-    }
+    memset(&response, 0, sizeof(response));
+    int sent = send(sock_fd, request, sizeof(*request), 0);
+    if(sent != (int)sizeof(*request)){ response.status = 0; return response; }
+    int n = recv(sock_fd, &response, sizeof(response), MSG_WAITALL);
+    if(n != (int)sizeof(response)) response.status = 0;
     return response;
 }
 
 int Read(int tid, int blockno, char *buffer){
-    if(blockno < curr_transaction.max_block_locked){    //if trying to lock a block with lower number than the max block already locked it's a violation
-        printf("Client %d T%d: order violation reading block %d\n", client_id, tid, blockno);
-        curr_transaction.restart = 1;                   //mark as need to restart acquisition sequence
+    if(blockno < curr_transaction.max_block_locked){
+        curr_transaction.restart = 1;
         return 0;
     }
-
     request_t request;
-    memset(&request, 0, sizeof(request));               //zero out request
-    request.type = READ_REQ;                            
-    request.tid = tid;  
-    request.blockno = blockno;
-
-    response_t response = send_request(&request);       //send the request to server
-    if(response.status > 0){                            //if successfull 
-        memcpy(buffer, response.buffer, BLKSIZE);       //copy block data into client's buffer
-        if(blockno > curr_transaction.max_block_locked) //if block num > than max block locked
-            curr_transaction.max_block_locked = blockno; //update max_block_locked as the current block 
+    memset(&request, 0, sizeof(request));
+    request.type = READ_REQ; request.tid = tid; request.blockno = blockno;
+    response_t response = send_request(&request);
+    if(response.status > 0){
+        memcpy(buffer, response.buffer, BLKSIZE);
+        if(blockno > curr_transaction.max_block_locked)
+            curr_transaction.max_block_locked = blockno;
     }
-    return response.status;                             //1 - success, 0 - failure
+    return response.status;
 }
 
-int Write(int tid, int blockno, char *buffer){  
-    if(blockno < curr_transaction.max_block_locked){    //if trying to lock a block with lower number than the max block already locked it's a violation
-        printf("Client %d T%d: order violation writing block %d\n", client_id, tid, blockno);
-        curr_transaction.restart = 1;                   //mark as need to restart acquisition sequence
+int Write(int tid, int blockno, char *buffer){
+    if(blockno < curr_transaction.max_block_locked){
+        curr_transaction.restart = 1;
         return 0;
     }
-
     request_t request;
-    memset(&request, 0, sizeof(request));               //zero out request
-    request.type = WRITE_REQ;
-    request.tid = tid;
-    request.blockno = blockno;
-
-    memcpy(request.buffer, buffer, BLKSIZE);            //copy the data to send into request buffer
-
-    response_t response = send_request(&request);       //send to server and wait for response  
-    if(response.status && blockno > curr_transaction.max_block_locked) //if write successful and block num > than max block locked
-        curr_transaction.max_block_locked = blockno;    //update max_block_locked as the current block 
-    return response.status;                             //1 - success, 0 - failure
+    memset(&request, 0, sizeof(request));
+    request.type = WRITE_REQ; request.tid = tid; request.blockno = blockno;
+    memcpy(request.buffer, buffer, BLKSIZE);
+    response_t response = send_request(&request);
+    if(response.status && blockno > curr_transaction.max_block_locked)
+        curr_transaction.max_block_locked = blockno;
+    return response.status;
 }
 
-void Commit(int tid){                                   //send commit to server to release all locks                
+void Commit(int tid){
     request_t request;
-    memset(&request, 0, sizeof(request));               //zero out request
-    request.type = COMMIT_REQ;
-    request.tid = tid;
-    send_request(&request);                             //send the commit message to server
+    memset(&request, 0, sizeof(request));
+    request.type = COMMIT_REQ; request.tid = tid;
+    send_request(&request);
 }
 
-static void transaction_reset(int tid){     
-    curr_transaction.active = 1;                        //mark transaction as active
-    curr_transaction.tid = tid;                         
-    curr_transaction.max_block_locked = -1;             //no blocks locked yet
-    curr_transaction.restart = 0;                       //clear the restart flag
+static void transaction_reset(int tid){
+    curr_transaction.active           = 1;
+    curr_transaction.tid              = tid;
+    curr_transaction.max_block_locked = -1;
+    curr_transaction.restart          = 0;
 }
 
 static void read_input(void){
-    while(line < MAX_LINES && fgets(input[line], MAX_LINE_LEN, stdin)){ //read all the lines from the input
-        int length = strlen(input[line]);               //get the length of the line
-
-        if(length > 0 && input[line][length - 1] == '\n') //remove newline after last word
-            input[line][length - 1] = '\0';             //mark the end of the line
-
-        line++;
+    while(num_lines < MAX_LINES && fgets(input[num_lines], MAX_LINE_LEN, stdin)){
+        int length = strlen(input[num_lines]);
+        if(length > 0 && input[num_lines][length - 1] == '\n')
+            input[num_lines][length - 1] = '\0';
+        num_lines++;
     }
 }
 
 static void curr_client_transactions(void){
-    char cnumber = (char)('0' + client_id);             //convert int to ASCII number for this client to compare to token
- 
-    int i = 0;                                          //index for moving through the line
-    while(i < line){
+    char cnumber = (char)('0' + client_id);
+    int i = 0;
+    while(i < num_lines){
         char token1[32];
-        char token2[32];
-        token1[0] = token2[0] = '\0';                   //zero out the buffers
- 
-        if(sscanf(input[i], "%s", token1) != 1){        //get the first token - T client id
-            i++; 
-            continue; 
-        }
-
-        if(token1[0] != 'T' || token1[1] != cnumber || token1[2] < '0' || token1[2] > '9'){ //must start with T and second token is the client number, third is tid
-            i++; 
-            continue;                                   //not a transaction token
-        }
-        
-        char *p = token1;
-        p++;
-        int tid = atoi(p);                              //convert the number of client after T into int
- 
-        int start = i;                                  //index where this transaction starts - header
-        i++;                                            //move past header
- 
-        while(i < line){
-            char currtoken1[32];                        //buffer for the token on this line
-            char currtoken2[32];
-            currtoken1[0] = currtoken2[0] = '\0';       //zero out the buffer
-
-            sscanf(input[i], "%s %s", currtoken1, currtoken2); //scan the first two token of the line
- 
-            if(strcmp(currtoken1, token1) == 0 && strcmp(currtoken2, "C") == 0){ //if first token matches (eg. T12) and is followed by C - commit
-                transactions[num_transactions].tid = tid;  //store transaction id, first line index, last line index
+        token1[0] = '\0';
+        if(sscanf(input[i], "%s", token1) != 1){ i++; continue; }
+        if(token1[0] != 'T' || token1[1] != cnumber || token1[2] < '0' || token1[2] > '9'){ i++; continue; }
+        int tid = atoi(token1 + 1);
+        int start = i;
+        i++;
+        while(i < num_lines){
+            char currtoken1[32], currtoken2[32];
+            currtoken1[0] = currtoken2[0] = '\0';
+            sscanf(input[i], "%s %s", currtoken1, currtoken2);
+            if(strcmp(currtoken1, token1) == 0 && strcmp(currtoken2, "C") == 0){
+                transactions[num_transactions].tid        = tid;
                 transactions[num_transactions].start_line = start;
-                transactions[num_transactions].end_line = i;
-                num_transactions++;                     //increase num of transactions in array
-                    
-                i++;                                    //move past commit line
-                break;
+                transactions[num_transactions].end_line   = i;
+                num_transactions++;
+                i++; break;
             }
-            i++;                                        //skip the empty line
+            i++;
         }
     }
 }
 
-static int send_command(int tid, const char *command){
-    char buffer[BLKSIZE];                               //allocate buffer
-    memset(buffer, 0, BLKSIZE);                         //zero it out
-    strncpy(buffer, command, BLKSIZE - 1);              //copy command string into buffer
-    return Write(tid, TRANSF_BLOCK, buffer);            //send to server via Write() on designated command block
+static response_t send_command_full(int tid, const char *command){
+    request_t request;
+    memset(&request, 0, sizeof(request));
+    request.type    = WRITE_REQ;
+    request.tid     = tid;
+    request.blockno = TRANSF_BLOCK;
+    strncpy(request.buffer, command, BLKSIZE - 1);
+
+    if(TRANSF_BLOCK < curr_transaction.max_block_locked){
+        response_t r; memset(&r, 0, sizeof(r));
+        curr_transaction.restart = 1;
+        return r;
+    }
+    if(TRANSF_BLOCK > curr_transaction.max_block_locked)
+        curr_transaction.max_block_locked = TRANSF_BLOCK;
+
+    return send_request(&request);
 }
- 
-static void send_transaction(transaction_info *transact){
-    for(int attempt = 0; attempt < 5; attempt++){       //run loop 5 times for lock-order violations 
- 
-        transaction_reset(transact->tid);               //reset the transaction
- 
-        int i = transact->start_line;                   //start at first command of transaction
-        int end = transact->end_line;                   //stop when commit line
- 
-        while(i <= end && !curr_transaction.restart){   //go through each line until commit line or violation
-            char *currline = input[i];                  //pointer to current line in input               
- 
-            if(currline[0] == '\0'){                    //if line empty skip                 
-                i++; 
-                continue; 
-            }    
- 
-            char transaction_token[10];                 //buffer for transaction token
-            char command[10];                           //buffer for the command                   
 
-            if(sscanf(currline, "%s %s", transaction_token, command) < 2){ 
-                i++; 
-                continue;                               //if the line does not have two tokens skip it 
-            }
- 
-            if(strcmp(command, "C") == 0){              //if second token is "C" then commit command 
-                Commit(transact->tid);                  //send COMMIT_REQ to server so it releases all locks      
-                return;                                 //transaction completed - exit function 
-            }
- 
-            if(strcmp(command, "CR") == 0){             //if second token is CR - create-relation command 
-                char relname[10];                       //buffer for relation name                
-                int numattributes = 0;
-                int keysize = 0;           
+static void send_transaction(transaction_info_t *transact){
+    for(int attempt = 0; attempt < 5; attempt++){
+        transaction_reset(transact->tid);
 
-                sscanf(currline, "%*s %*s %31s %d %d", relname, &numattributes, &keysize); //read relation name, num of attributes and key size
- 
-                char full_command[BLKSIZE];             //full multiple line command
-                memset(full_command, 0, sizeof(full_command));    
-                
-                int offset = snprintf(full_command, BLKSIZE, "CR %s %d %d", relname, numattributes, keysize);//write header line into buffer, save offset
-                    
-                for(int j = 0; j < numattributes; j++){     //for each attribute 
-                    offset += snprintf(full_command + offset, BLKSIZE - offset, "\n%s", input[i + 1 + j]); //move to offset in buffer and write \n + the attribute line into buffer
-                }
- 
-                send_command(transact->tid, full_command);   //send the command to the server
-                i += 1 + numattributes;                      //move past header line and attr lines
-                continue;                                    //continue with next command      
-            }
- 
-            if (strcmp(command, "IN") == 0) {           //insert command                          
-                char relname[10];                       
-                int num_rows = 0;                       //number of rows to insert
-                
-                sscanf(currline, "%*s %*s %31s %d", relname, &num_rows);  //read relname and number of rows 
-                       
-                char full_command[BLKSIZE];             //full multiple line command
-                memset(full_command, 0, sizeof(full_command));
-               
-                int offset = snprintf(full_command, BLKSIZE, "IN %s %d", relname, num_rows); //write header line into buffer, save offset
+        int i   = transact->start_line;
+        int end = transact->end_line;
 
-                for(int j = 0; j < num_rows; j++){
-                    offset += snprintf(full_command + offset, BLKSIZE - offset, "\n%s", input[i + 1 + j]); //move to offset in buffer and write \n + the attribute line into buffer
-                }
+        while(i <= end && !curr_transaction.restart){
+            char *currline = input[i];
+            if(currline[0] == '\0'){ i++; continue; }
 
-                send_command(transact->tid, full_command);  //send the command to the server
-                i += 1 + num_rows;                          //move past header line and attr lines
-                continue;                                   //continue with next command      
+            char transaction_token[10], command[10];
+            if(sscanf(currline, "%s %s", transaction_token, command) < 2){ i++; continue; }
+
+            if(strcmp(command, "C") == 0){
+                Commit(transact->tid);
+                return;
             }
 
-            if(strcmp(command, "UP") == 0){             //update command
-                char relname[10];
-                int num_rows = 0;
-                sscanf(currline, "%*s %*s %s %d", relname, &num_rows);
- 
-                char full_command[BLKSIZE];
-                memset(full_command, 0, sizeof(full_command));
-                
-                int offset = snprintf(full_command, BLKSIZE, "UP %s %d", relname, num_rows);
- 
-                for(int j = 0; j < num_rows; j++)     
-                    offset += snprintf(full_command + offset, BLKSIZE - offset, "\n%s", input[i + 1 + j]);  //move to offset in buffer and write \n + the attribute line into buffer
- 
-                send_command(transact->tid, full_command);  //send the command to the server
-                i += 1 + num_rows;                          //move past header line and attr lines
-                continue;
-            }
- 
-            if(strcmp(command, "RM") == 0){             //remove command
-                char relname[10];
-                int num_keys = 0;
-                sscanf(currline, "%*s %*s %s %d", relname, &num_keys);
- 
-                char full_command[BLKSIZE];
-                memset(full_command, 0, sizeof(full_command));
-                int offset = snprintf(full_command, BLKSIZE, "RM %s %d", relname, num_keys);
- 
-                for(int j = 0; j < num_keys; j++)      
-                    offset += snprintf(full_command + offset, BLKSIZE - offset, "\n%s", input[i + 1 + j]);
- 
-                send_command(transact->tid, full_command);
-                i += 1 + num_keys;                     
-                continue;
-            }
+if(strcmp(command, "CR") == 0){
+    char relname[10]; int numattributes = 0, keysize = 0;
+    sscanf(currline, "%*s %*s %s %d %d", relname, &numattributes, &keysize);
 
+    //send CR header first
+    char full_command[BLKSIZE];
+    memset(full_command, 0, sizeof(full_command));
+    snprintf(full_command, BLKSIZE, "CR %s %d %d", relname, numattributes, keysize);
+    for(int j = 0; j < numattributes; j++)
+        snprintf(full_command + strlen(full_command), BLKSIZE - strlen(full_command), "\n%s", input[i + 1 + j]);
+    send_command_full(transact->tid, full_command);
+    i += 1 + numattributes;
+    continue;
+}
+
+if(strcmp(command, "IN") == 0){
+    char relname[10]; int num_rows = 0;
+    sscanf(currline, "%*s %*s %s %d", relname, &num_rows);
+
+    //send one tuple at a time to avoid overflowing BLKSIZE
+    for(int j = 0; j < num_rows; j++){
+        char full_command[BLKSIZE];
+        memset(full_command, 0, sizeof(full_command));
+        snprintf(full_command, BLKSIZE, "IN %s 1\n%s", relname, input[i + 1 + j]);
+        send_command_full(transact->tid, full_command);
+    }
+    i += 1 + num_rows;
+    continue;
+}
+
+if(strcmp(command, "UP") == 0){
+    char relname[10]; int num_rows = 0;
+    sscanf(currline, "%*s %*s %s %d", relname, &num_rows);
+    for(int j = 0; j < num_rows; j++){
+        //count tokens on this data line
+        char linecopy[MAX_LINE_LEN];
+        strncpy(linecopy, input[i + 1 + j], MAX_LINE_LEN - 1);
+        int tokencount = 0;
+        char *tok = strtok(linecopy, " \t");
+        while(tok){ tokencount++; tok = strtok(NULL, " \t"); }
+
+        char full_command[BLKSIZE];
+        memset(full_command, 0, sizeof(full_command));
+        snprintf(full_command, BLKSIZE, "UP %s 1 %d %s", relname, tokencount, input[i + 1 + j]);
+        send_command_full(transact->tid, full_command);
+    }
+    i += 1 + num_rows;
+    continue;
+}
+
+if(strcmp(command, "RM") == 0){
+    char relname[10]; int num_keys = 0;
+    sscanf(currline, "%*s %*s %s %d", relname, &num_keys);
+
+    //send one key at a time
+    for(int j = 0; j < num_keys; j++){
+        char full_command[BLKSIZE];
+        memset(full_command, 0, sizeof(full_command));
+        snprintf(full_command, BLKSIZE, "RM %s 1\n%s", relname, input[i + 1 + j]);
+        send_command_full(transact->tid, full_command);
+    }
+    i += 1 + num_keys;
+    continue;
+}
             if(strcmp(command, "PJ") == 0){
-                char relname[10];
-                char resultname[10];
-                int num_attrs = 0;
+                char relname[10], resultname[10]; int num_attrs = 0;
                 sscanf(currline, "%*s %*s %s %s %d", relname, resultname, &num_attrs);
-
                 char full_command[BLKSIZE];
                 memset(full_command, 0, sizeof(full_command));
                 int offset = snprintf(full_command, BLKSIZE, "PJ %s %s %d", relname, resultname, num_attrs);
-
                 for(int j = 0; j < num_attrs; j++)
                     offset += snprintf(full_command + offset, BLKSIZE - offset, "\n%s", input[i + 1 + j]);
-
-                send_command(transact->tid, full_command);
+                send_command_full(transact->tid, full_command);
                 i += 1 + num_attrs;
                 continue;
             }
 
-            if(strcmp(command, "NJ") == 0){
-                char relation1[10];
-                char relation2[10];
-                char resultname[10];
-                int num_attrs = 0;
-                sscanf(currline, "%*s %*s %s %s %s %d", relation1, relation2, resultname, &num_attrs);
-
-                char full_command[BLKSIZE];
-                memset(full_command, 0, sizeof(full_command));
-                int offset = snprintf(full_command, BLKSIZE, "NJ %s %s %s %d", relation1, relation2, resultname, num_attrs);
-
-                for(int j = 0; j < num_attrs; j++)
-                    offset += snprintf(full_command + offset, BLKSIZE - offset, "\n%s", input[i + 1 + j]);
-
-                send_command(transact->tid, full_command);
-                i += 1 + num_attrs;
-                continue;
-            }
-            
             if(strcmp(command, "SL") == 0){
-                char relname[10];
-                char resultname[10];
-                int num_conds = 0;
+                char relname[10], resultname[10]; int num_conds = 0;
                 sscanf(currline, "%*s %*s %s %s %d", relname, resultname, &num_conds);
-
                 char full_command[BLKSIZE];
                 memset(full_command, 0, sizeof(full_command));
                 int offset = snprintf(full_command, BLKSIZE, "SL %s %s %d", relname, resultname, num_conds);
-
                 for(int j = 0; j < num_conds; j++)
                     offset += snprintf(full_command + offset, BLKSIZE - offset, "\n%s", input[i + 1 + j]);
-
-                send_command(transact->tid, full_command);
+                send_command_full(transact->tid, full_command);
                 i += 1 + num_conds;
                 continue;
             }
 
-            if(strcmp(command, "UN") == 0 || strcmp(command, "DF") == 0){
-                char relation1[10];
-                char relation2[10];
-                char resultname[10];
-                sscanf(currline, "%*s %*s %s %s %s", relation1, relation2, resultname);
-
+            if(strcmp(command, "NJ") == 0){
+                char rel1[10], rel2[10], resultname[10]; int num_attrs = 0;
+                sscanf(currline, "%*s %*s %s %s %s %d", rel1, rel2, resultname, &num_attrs);
                 char full_command[BLKSIZE];
                 memset(full_command, 0, sizeof(full_command));
-                snprintf(full_command, BLKSIZE, "%s %s %s %s", command, relation1, relation2, resultname);
+                int offset = snprintf(full_command, BLKSIZE, "NJ %s %s %s %d", rel1, rel2, resultname, num_attrs);
+                for(int j = 0; j < num_attrs; j++)
+                    offset += snprintf(full_command + offset, BLKSIZE - offset, "\n%s", input[i + 1 + j]);
+                send_command_full(transact->tid, full_command);
+                i += 1 + num_attrs;
+                continue;
+            }
 
-                send_command(transact->tid, full_command);
+            if(strcmp(command, "UN") == 0 || strcmp(command, "DF") == 0){
+                char rel1[10], rel2[10], resultname[10];
+                sscanf(currline, "%*s %*s %s %s %s", rel1, rel2, resultname);
+                char full_command[BLKSIZE];
+                memset(full_command, 0, sizeof(full_command));
+                snprintf(full_command, BLKSIZE, "%s %s %s %s", command, rel1, rel2, resultname);
+                send_command_full(transact->tid, full_command);
                 i++;
                 continue;
             }
-    
-            if(strcmp(command, "DE") == 0 || strcmp(command, "PR") == 0){
-                char *ptrindex = currline;                      //pointer starting at the beginning of line
 
-                while(*ptrindex && *ptrindex != ' ') 
-                    ptrindex++;                             //skip transaction token eg. T12  
-                while(*ptrindex == ' ')          
-                    ptrindex++;                             //skip spaces between token and command
- 
-                send_command(transact->tid, ptrindex);      //send the command, without T12 to server
-                i++;                                        //go to the next line 
-                continue;                                   //go to the next command  
+            if(strcmp(command, "PR") == 0){
+                char *ptrindex = currline;
+                while(*ptrindex && *ptrindex != ' ') ptrindex++;
+                while(*ptrindex == ' ') ptrindex++;
+                response_t response = send_command_full(transact->tid, ptrindex);
+                if(response.status && response.buffer[0] != '\0')
+                    printf("%s", response.buffer);
+                i++;
+                continue;
             }
- 
-            i++;                                            //if unrecognised command skip the line  
+
+            if(strcmp(command, "DE") == 0){
+                char *ptrindex = currline;
+                while(*ptrindex && *ptrindex != ' ') ptrindex++;
+                while(*ptrindex == ' ') ptrindex++;
+                send_command_full(transact->tid, ptrindex);
+                i++;
+                continue;
+            }
+
+            i++;
         }
- 
-        if (curr_transaction.restart) {                     //if lock-order violation is detected 
-            Commit(transact->tid);                          //release all locks the server acquired so far
-            continue;                                       //go back to top and try again     
+
+        if(curr_transaction.restart){
+            Commit(transact->tid);
+            continue;
         }
-        break;                                              //completed without a restart 
+        break;
     }
 }
 
-
 int main(int argc, char *argv[]){
-    client_id = atoi(argv[1]);                  //client id is first argument - convert to int
+    client_id = atoi(argv[1]);
 
-    read_input();                               //read all lines from stdin into memory
-    curr_client_transactions();                 //find which lines belong to this client
-    connect_to_server();                        //open TCP connection to the serve
+    read_input();
+    curr_client_transactions();
+    connect_to_server();
 
     printf("Client %d connected. %d transactions to execute.\n", client_id, num_transactions);
 
     for(int i = 0; i < num_transactions; i++){
         printf("Client %d executing T%d\n", client_id, transactions[i].tid);
-        send_transaction(&transactions[i]);     //execute the transactions for this client
+        send_transaction(&transactions[i]);
     }
 
-    request_t shutdown_req;                     //create shutdown request
-    memset(&shutdown_req, 0, sizeof(shutdown_req)); //zero it out
-    shutdown_req.type = SHUTDOWN;               //type is SHUTDOWN
-    shutdown_req.tid = client_id;
+    request_t shutdown_req;
+    memset(&shutdown_req, 0, sizeof(shutdown_req));
+    shutdown_req.type = SHUTDOWN;
+    shutdown_req.tid  = client_id;
 
     response_t response;
-    int n = send(sock_fd, &shutdown_req, sizeof(shutdown_req), 0); //send shutdown message
-
+    int n = send(sock_fd, &shutdown_req, sizeof(shutdown_req), 0);
     if(n == (int)sizeof(shutdown_req))
-        recv(sock_fd, &response, sizeof(response), MSG_WAITALL); //receive response from server for shutdown
+        recv(sock_fd, &response, sizeof(response), MSG_WAITALL);
 
-    close(sock_fd);                              //close TCP connection           
+    close(sock_fd);
     return 0;
 }
