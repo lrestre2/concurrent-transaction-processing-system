@@ -40,7 +40,7 @@
 
 /* define some variables (might change) */
 #define NUM_WORKERS 4
-#define PORT        8080
+#define PORT        9538
 #define MQ_NAME     "/txn_queue"
 #define MAX_RETRIES 10
 
