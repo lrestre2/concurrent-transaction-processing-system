@@ -47,7 +47,7 @@
 #include <ctype.h>
 
 /* include mydb header file */
-#include <mydb.h>
+#include "mydb.h"
 
 
 #define RECSIZE 63              //each tuple has 63 bytes (64 - 1 for flag)
@@ -59,7 +59,6 @@
 
 #define MAXATTR 16              //max 16 attributes for relation
 #define MAXNAME 9               //8 chars + \0 for the name of relation
-// #define MAXNAME 12 
 #define MAXRELATIONS 16         //max number of relations
 
 typedef struct slot{            //slot inside disk block
@@ -71,21 +70,21 @@ slot_t datablk[BLKFAC];         //each datablock has 4 slots
 char bitmapblk[DISKSIZE];       //determines if certain block is in use
 char disk[DISKSIZE][BLKSIZE];                    
 
-typedef struct {                //catalog to hold metadata - one entry per relation
-    char relname[MAXNAME];
-    int kind;                   //0-base, 1-derived
-    int attsize;
-    int keysize;
-    int relsize;                //number of tuples stored
-    int relptr;                 //pointer to the header
-} catalog_t;
+// typedef struct {                //catalog to hold metadata - one entry per relation
+//     char relname[MAXNAME];
+//     int kind;                   //0-base, 1-derived
+//     int attsize;
+//     int keysize;
+//     int relsize;                //number of tuples stored
+//     int relptr;                 //pointer to the header
+// } catalog_t;
 
-typedef struct {                //column to metadata - hold one entry per attribute 
-    char relname[MAXNAME];
-    char attname[MAXNAME];
-    int attdomain;              //0-string, 1-int
-    int attposition;
-} column_t;
+// typedef struct {                //column to metadata - hold one entry per attribute 
+//     char relname[MAXNAME];
+//     char attname[MAXNAME];
+//     int attdomain;              //0-string, 1-int
+//     int attposition;
+// } column_t;
 
 catalog_t catalog[MAXRELATIONS];//catalog has 16 relations
 column_t columns[MAXRELATIONS * MAXATTR]; //there are 16*16 columns for each attribute in each relation
@@ -930,44 +929,44 @@ void naturaljoin() {                                    //create a new derived r
     }
 }
 
-int main(){
-    disksetup();
-    char command[8];
+// int main(){
+//     disksetup();
+//     char command[8];
 
-    while(readtoken(command, sizeof(command))){
+//     while(readtoken(command, sizeof(command))){
 
-        if(strcmp(command, "CR") == 0)
-            create();
+//         if(strcmp(command, "CR") == 0)
+//             create();
 
-        else if(strcmp(command, "DE") == 0)
-            delete_func();
+//         else if(strcmp(command, "DE") == 0)
+//             delete_func();
 
-        else if(strcmp(command, "IN") == 0)
-            insert();
+//         else if(strcmp(command, "IN") == 0)
+//             insert();
 
-        else if(strcmp(command, "RM") == 0)
-            remove_func();
+//         else if(strcmp(command, "RM") == 0)
+//             remove_func();
 
-        else if(strcmp(command, "UP") == 0)
-            update();
+//         else if(strcmp(command, "UP") == 0)
+//             update();
 
-        else if(strcmp(command, "PR") == 0)
-            print();
+//         else if(strcmp(command, "PR") == 0)
+//             print();
 
-        else if(strcmp(command, "UN") == 0)
-            union_func();
+//         else if(strcmp(command, "UN") == 0)
+//             union_func();
 
-        else if(strcmp(command, "DF") == 0)
-            difference();
+//         else if(strcmp(command, "DF") == 0)
+//             difference();
 
-        else if(strcmp(command, "PJ") == 0)
-            projection();
+//         else if(strcmp(command, "PJ") == 0)
+//             projection();
 
-        else if(strcmp(command, "SL") == 0) 
-            selection();
+//         else if(strcmp(command, "SL") == 0) 
+//             selection();
 
-        else if(strcmp(command, "NJ") == 0)
-            naturaljoin();
-    }
-    return 0;
-}
+//         else if(strcmp(command, "NJ") == 0)
+//             naturaljoin();
+//     }
+//     return 0;
+// }
