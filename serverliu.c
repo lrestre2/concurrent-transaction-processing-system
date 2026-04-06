@@ -20,19 +20,18 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <fcntl.h>
+#include <sys/types.h>
+#include <signal.h>
 
 /* header file of database for disk functions */
-#include <mydb.h>
+#include "mydb.h"
 
 /* define codes for various client requests*/
 #define READ_REQ    0
 #define WRITE_REQ   1
 #define COMMIT_REQ  2
 #define SHUTDOWN    3
-
-/* defining block and disk size (256 bytes) */
-#define BLKSIZE     256
-#define DISKSIZE    256
 
 /* define lock constants */
 #define READ_LOCK   0
@@ -44,6 +43,9 @@
 #define PORT        8080
 #define MQ_NAME     "/txn_queue"
 #define MAX_RETRIES 10
+
+/* sentinel block for command transfers */
+#define TRANSF_BLOCK (BLKSIZE - 1)  
 
 /* request type */
 typedef struct {
@@ -175,8 +177,16 @@ int lock_acquire(int tid, int blockno, int mode) {
                 pthread_cond_wait(&entry->cond, &lock_table_mutex);
             lock_request_t *granted = dequeue_waiter(entry);
             free(granted);
-            entry->lock_mode = WRITE_LOCK
+            entry->lock_mode = WRITE_LOCK;
         }
+        pthread_mutex_unlock(&lock_table_mutex);
+        return 1;
+    }
+
+    /* if block is free, grant immediately */
+    if (entry->lock_mode == FREE) {
+        entry->lock_mode = mode;
+        holder_add(entry, tid);
         pthread_mutex_unlock(&lock_table_mutex);
         return 1;
     }
@@ -237,6 +247,78 @@ void release_all_locks(int tid) {
         lock_release(tid, i);
 }
 
+/* redirects stdin to read from a string buffer so mydb functions
+ * can consume arguments without modifying their internals */
+static void redirect_stdin_from_string(const char *str, int *saved_fd) {
+    int pipefd[2];
+    pipe(pipefd);
+    write(pipefd[1], str, strlen(str));
+    close(pipefd[1]);
+    *saved_fd = dup(STDIN_FILENO);
+    dup2(pipefd[0], STDIN_FILENO);
+    close(pipefd[0]);
+}
+
+/* restores stdin back to its original file descriptor */
+static void restore_stdin(int saved_fd) {
+    dup2(saved_fd, STDIN_FILENO);
+    close(saved_fd);
+}
+
+/* parses the command string and calls the appropriate mydb function
+ * captures output into result_buffer for PR and relational algebra ops */
+static void execute_command(const char *command, char *result_buffer) {
+    char verb[8];
+    sscanf(command, "%7s", verb);
+
+    /* args pointer skips past the verb to the arguments */
+    const char *args = command + strlen(verb);
+    while (*args == ' ') args++;
+
+    int saved_fd = -1;
+
+    /* capture stdout for commands that produce output */
+    int pipefd[2] = {-1, -1};
+    int saved_stdout = -1;
+    int needs_output = (strcmp(verb, "PR") == 0 || strcmp(verb, "SL") == 0 ||
+                        strcmp(verb, "PJ") == 0 || strcmp(verb, "UN") == 0 ||
+                        strcmp(verb, "DF") == 0 || strcmp(verb, "NJ") == 0);
+
+    if (needs_output) {
+        pipe(pipefd);
+        saved_stdout = dup(STDOUT_FILENO);
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[1]);
+    }
+
+    /* redirect stdin to the argument string and call the right function */
+    redirect_stdin_from_string(args, &saved_fd);
+
+    if      (strcmp(verb, "CR") == 0) create();
+    else if (strcmp(verb, "DE") == 0) delete_func();
+    else if (strcmp(verb, "IN") == 0) insert();
+    else if (strcmp(verb, "RM") == 0) remove_func();
+    else if (strcmp(verb, "UP") == 0) update();
+    else if (strcmp(verb, "PR") == 0) print();
+    else if (strcmp(verb, "SL") == 0) selection();
+    else if (strcmp(verb, "PJ") == 0) projection();
+    else if (strcmp(verb, "UN") == 0) union_func();
+    else if (strcmp(verb, "DF") == 0) difference();
+    else if (strcmp(verb, "NJ") == 0) naturaljoin();
+
+    restore_stdin(saved_fd);
+
+    /* collect output if needed */
+    if (needs_output) {
+        fflush(stdout);
+        dup2(saved_stdout, STDOUT_FILENO);
+        close(saved_stdout);
+        int n = read(pipefd[0], result_buffer, BLKSIZE - 1);
+        if (n > 0) result_buffer[n] = '\0';
+        close(pipefd[0]);
+    }
+}
+
 /* sends a response back to the client over TCP 
  * status is 1 for success and 0 for failure 
  * data is copied into the repsonse buffer if not NULL */
@@ -284,11 +366,41 @@ static void *worker_thread(void *arg) {
             continue;
         }
 
-        /* write request: acquire exclusive lock, write block, confirm */
+        /* write request: check if it's a command or a raw block write */
         if (msg.type == WRITE_REQ) {
-            lock_acquire(msg.tid, msg.blockno, WRITE_LOCK);
-            diskwrite(msg.blockno, msg.buffer);
-            send_response(msg.client_fd, 1, NULL);
+            if (msg.blockno == TRANSF_BLOCK) {
+                /* command transfer, so execute against the database */
+                char verb[8];
+                sscanf(msg.buffer, "%7s", verb);
+
+                /* wait if relation doesn't exist yet (race condition guard) */
+                pthread_mutex_lock(&relation_mutex);
+                if (strcmp(verb, "CR") != 0) {
+                    char relname[9];
+                    sscanf(msg.buffer + strlen(verb) + 1, "%8s", relname);
+                    int retries = 0;
+                    while (!findname(relname) && retries < MAX_RETRIES) {
+                        pthread_cond_wait(&relation_ready, &relation_mutex);
+                        retries++;
+                    }
+                }
+
+                char result[BLKSIZE];
+                memset(result, 0, BLKSIZE);
+                execute_command(msg.buffer, result);
+
+                /* if CR was just executed, wake up any threads waiting for it */
+                if (strcmp(verb, "CR") == 0)
+                    pthread_cond_broadcast(&relation_ready);
+
+                pthread_mutex_unlock(&relation_mutex);
+                send_response(msg.client_fd, 1, result);
+            } else {
+                /* raw block write, so acquire lock and write to disk */
+                lock_acquire(msg.tid, msg.blockno, WRITE_LOCK);
+                diskwrite(msg.blockno, msg.buffer);
+                send_response(msg.client_fd, 1, NULL);
+            }
             continue;
         }
     }
@@ -348,7 +460,7 @@ static void *receiver_thread(void *arg) {
 int main(int argc, char *argv[]) {
     /* ensure input file was provided */
     if (argc < 2) {
-        fprintf(stderr, "USage: ./server <inputfile>\n");
+        fprintf(stderr, "Usage: ./server <inputfile>\n");
         exit(1);
     }
 
@@ -357,6 +469,9 @@ int main(int argc, char *argv[]) {
     pthread_mutex_init(&shutdown_mutex, NULL);
     pthread_mutex_init(&relation_mutex, NULL);
     pthread_cond_init(&relation_ready, NULL);
+
+    /* prevent zombie child processes */
+    signal(SIGCHLD, SIG_IGN);
 
     /* initialise the disk */
     disksetup();
@@ -443,7 +558,7 @@ int main(int argc, char *argv[]) {
 
     /* accept loop; spawn a receiver thread for each client connection */
     while(1) {
-        struct sockaddr_in = client_addr;
+        struct sockaddr_in client_addr;
         socklen_t addr_len = sizeof(client_addr);
         int client_fd = accept(server_fd, (struct sockaddr *)&client_addr, &addr_len);
         if(client_fd < 0) {
