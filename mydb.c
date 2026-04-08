@@ -49,82 +49,42 @@
 /* include mydb header file */
 #include "mydb.h"
 
-#define RECSIZE 63              //each tuple has 63 bytes (64 - 1 for flag)
-#define BLKSIZE 256             //each disk block has 256 bytes
-#define BLKFAC 4                //each block has 4 slots/tuples
-#define DISKSIZE 256            //disk has 256 blocks
-#define BLKMAX 16               //relation can have max 16 blocks
-#define OVBLKMAX 4              //base relations can have max 4 overflow blocks
-
-#define MAXATTR 16              //max 16 attributes for relation
-#define MAXNAME 9               //8 chars + \0 for the name of relation
-#define MAXRELATIONS 16         //max number of relations
-
-FILE *mydb_input = NULL;        //readtoken reads from fmemopen buffer instead of stdin
-
-typedef struct slot{            //slot inside disk block
-    char flag;                  //0 - slot empty, 1 - slot full
-    char tuple[RECSIZE];        //63 bytes
+/* slot structure inside a disk block: holds one tuple or is empty */
+typedef struct slot {
+    char flag;                  /* 0 = empty slot, 1 = slot contains a tuple */
+    char tuple[RECSIZE];        /* actual tuple data (63 bytes) */
 } slot_t;
 
-slot_t datablk[BLKFAC];         //each datablock has 4 slots
-char bitmapblk[DISKSIZE];       //determines if certain block is in use
+/* buffer for one data block (4 slots) */
+slot_t datablk[BLKFAC];         
+
+/* bitmap array indicating which disk blocks are allocated or free */
+char bitmapblk[DISKSIZE];       
+
+/* simulated disk (256 blocks of 256 bytes each) */
 char disk[DISKSIZE][BLKSIZE];                    
 
-// typedef struct {                //catalog to hold metadata - one entry per relation
-//     char relname[MAXNAME];
-//     int kind;                   //0-base, 1-derived
-//     int attsize;
-//     int keysize;
-//     int relsize;                //number of tuples stored
-//     int relptr;                 //pointer to the header
-// } catalog_t;
+/* catalog array */
+catalog_t catalog[MAXRELATIONS];
 
-// typedef struct {                //column to metadata - hold one entry per attribute 
-//     char relname[MAXNAME];
-//     char attname[MAXNAME];
-//     int attdomain;              //0-string, 1-int
-//     int attposition;
-// } column_t;
+/* columns array */
+column_t columns[MAXRELATIONS * MAXATTR];
 
-catalog_t catalog[MAXRELATIONS];//catalog has 16 relations
-column_t columns[MAXRELATIONS * MAXATTR]; //there are 16*16 columns for each attribute in each relation
-
+/* current number of entries in the catalog array */
 int catalogsize = 0;
+
+/* current number of entries in the columns array */
 int columnsize = 0;
 
-int currslot[MAXRELATIONS];     //for sequentials scans to start from the position the last scan ended
+/* current scan position for each relation during sequential reads */
+int currslot[MAXRELATIONS];
 
-// static int readtoken(char *output, int size){
-//     int ch;
-//     int i = 0;
-//     if(size == 0)
-//         return 0;
-
-//     while(1){                      
-//         ch = getchar();             //read one char
-//         if (ch == EOF){             //if end of input
-//             output[0] = '\0';       //add \0 to the end of word
-//             return 0;               //no token
-//         }
-//         if(!isspace((unsigned char)ch))     //if char not space
-//             break;                          //break
-//     }
-
-//     while(ch != EOF && !isspace((unsigned char)ch)){ //while not end of input or space
-//         if(i + 1 < size)                    //if not the last char 
-//             output[i++] = (char)ch;         //add char to array
-//         ch = getchar();                     //get another char
-//     }
-
-//     output[i] = '\0';                       //add \0 to the end of token
-//     return 1;
-// }
-
+/* read one token from input (stdin or mydb_input). also skeeps whitespace */
 static int readtoken(char *output, int size){
     FILE *src = mydb_input ? mydb_input : stdin;
     int ch;
     int i = 0;
+
     if(size == 0) return 0;
     while(1){
         ch = fgetc(src);
@@ -139,6 +99,7 @@ static int readtoken(char *output, int size){
     return 1;
 }
 
+/* read an integer from input and store it in val. returns 1 on success */
 static int readint(int *val){
     char token[20];
     if(!readtoken(token, sizeof(token)))    //if no token read
@@ -147,111 +108,98 @@ static int readint(int *val){
     return 1;
 }
 
+/* read a single character from input. returns 1 on success */
 static int readchar(char *val){               
     char token[20];
-    if (!readtoken(token, sizeof(token)))   //if no token read
-        return 0;                           //return 0
-    *val = token[0];                        //else store char in val
+    if (!readtoken(token, sizeof(token)))   
+        return 0;                          
+    *val = token[0];                       
     return 1;
 }
 
+/* read 256 bytes from disk block into buffer */
 void diskread(int blocknum, char *buffer) {
-    for (int i = 0; i < BLKSIZE; i++)       //loop through the whole block
-        buffer[i] = disk[blocknum][i];      //copy each byte into buffer
+    for (int i = 0; i < BLKSIZE; i++)       
+        buffer[i] = disk[blocknum][i];      
 }
 
+/* write 256 bytes from buffer to disk block */
 void diskwrite(int blocknum, char *buffer) {
-    for (int i = 0; i < BLKSIZE; i++)       //loop through the whole block
-        disk[blocknum][i] = buffer[i];      //write each byte from buffer to disk
+    for (int i = 0; i < BLKSIZE; i++)       
+        disk[blocknum][i] = buffer[i];      
 }
 
-int allocateblock() {                       //find the next free block in bitmap and mark it occupied
-    for (int i = 3; i < DISKSIZE; i++)      //loop through every block
-        if (!bitmapblk[i]) {                //if the block is empty - 0
-            bitmapblk[i] = 1;               //mark it used - 1
-            return i;                       //return index
+/* find and allocate a free disk block using the bitmap. returns block number or -1 */
+int allocateblock() {                       
+    /* find the next free block in bitmap and mark it occupied */
+    for (int i = 3; i < DISKSIZE; i++)    
+        if (!bitmapblk[i]) {              
+            bitmapblk[i] = 1;             
+            return i;                     
         }
-    return -1;                              //disk fully occupied
+    /* disk fully occupied */
+    return -1;
 }
 
+/* compute hash value for a tuple's primary key. returns bucket number (0 to BLKMAX-1) */
 int hashkey(char *tuple) {
     int sum = 0;
-    for(int i = 0; tuple[i] != ' ' && tuple[i] != 0; i ++)  //loop until space or end of tuple 
-        sum += tuple[i];                    //sum up all the characters and mod by 16 to find hashed key
+    for(int i = 0; tuple[i] != ' ' && tuple[i] != 0; i ++)  
+        sum += tuple[i];                   
     return sum % BLKMAX;
 }
 
-void disksetup() {                          //set up the disk
-    bitmapblk[0] = bitmapblk[1] = bitmapblk[2] = 1; //allocate bits 0, 1, 2 for bitmap, catalog and column header
+/* initialise the disk. mark blocks 0,1,2 as allocated (bitmap, catalog, columns headers) */
+void disksetup() {                        
+    bitmapblk[0] = bitmapblk[1] = bitmapblk[2] = 1;
 }
 
-catalog_t* findname(char *name){            //find the relation in the catalog by name
-    for(int i = 0; i < catalogsize; i ++) { //loop through the whole catalog
-        if (strcmp(catalog[i].relname, name) == 0)  //if the parameter name matches name from catalog
-            return &catalog[i];             //return that entry 
+/* search catalog for relation by name. returns pointer to catalog entry or NULL */
+catalog_t* findname(char *name){            
+    for(int i = 0; i < catalogsize; i ++) {
+        /* if the parameter name matches name from catalog, return that entry */
+        if (strcmp(catalog[i].relname, name) == 0)  
+            return &catalog[i];
     }
-    return NULL;                            //otherwise return null
+    return NULL;
 }
 
-int catalogindex(char *name) {              //finds the relation by name and returns its index
-    for (int i = 0; i < catalogsize; i++){  //loop through the whole catalog
-        if (strcmp(catalog[i].relname, name) == 0)  //if the parameter name matches name from catalog
-            return i;                       //return its index
+/* search catalog for relation by name. returns index or -1 if not found */
+int catalogindex(char *name) {             
+    for (int i = 0; i < catalogsize; i++){ 
+        /* if the parameter name matches name from catalog, return its index */
+        if (strcmp(catalog[i].relname, name) == 0)  
+            return i;                       
     }
     return -1;
 }
 
-void dbopen(char *relname, char *headerbuffer) {    //load header block into buffer
-    catalog_t *relation = findname(relname);        //finds the relation by name
-    diskread(relation->relptr, headerbuffer);       //read header block of relation from disk into buffer
+/* load the header block of a relation into the provided buffer */
+void dbopen(char *relname, char *headerbuffer) {    
+    catalog_t *relation = findname(relname);        
+    diskread(relation->relptr, headerbuffer);       
 }
 
+/* allocate disk blocks for a new relation (header + data + overflow blocks) */
 void dbcreate(char *relname, char *headerbuffer) {
-    int header = allocateblock();                   //find free block and mark it used - store block num in header
-    diskwrite(header, headerbuffer);                //write relation's header from buffer to the block on disk
+    int header = allocateblock();                  
+    diskwrite(header, headerbuffer);               
 
-    for (int i = 0; i < BLKMAX + OVBLKMAX; i++)     //allocate blocks on disk for tuples + for overflow of the relation
+    for (int i = 0; i < BLKMAX + OVBLKMAX; i++)     
         allocateblock();
 
-    catalog_t *relation = findname(relname);        //find the relation by name
-    relation->relptr = header;                      //make relation's ptr point to the header
+    catalog_t *relation = findname(relname);        
+    relation->relptr = header;                      
 }
 
+/* reset the sequential scan position for a relation to the beginning */
 void dbreset(char *relname) {
     int index = catalogindex(relname);              //get index of relation
     if (index >= 0)
         currslot[index] = 0;                        //reset position of the pointer to start of relation
 }
 
-// int dbread(char *relname, char *tuple) {            //read the next tuple into buffer 
-//     int index = catalogindex(relname);              //get the index of the current relation by relname
-//     catalog_t *relation = &catalog[index];          //get the pointer to the catalog entry for the relation at the specified index
-
-//     int total;
-//     if(relation->kind == 0)                         //if kind is 0 it's a base relation - it has max blocks + overflow
-//         total = BLKMAX + OVBLKMAX;          
-//     else                                            //if kind is 1 it's a deriived relation - it has just max blocks
-//         total = BLKMAX;                         
-    
-//     int totalslots = total * BLKFAC;                //the total number of slots that need to be scanned - total blocks * 4 slots/block
-
-//     while(currslot[index] < totalslots) {           //for every slot in every block
-//         int blocknum = currslot[index] / BLKFAC;    //to get block number divide the currslot by the number of slots in the block
-//         int slotnum = currslot[index] % BLKFAC;     //to get slot number mod the currslot by the number of slots in the block
-//         currslot[index]++;                          //move to the next slot
-
-//         char buffer[BLKSIZE];                       //allocate buffer
-//         diskread(relation->relptr + 1 + blocknum, buffer); //read the block into buffer - data starts at relprt+1 + the specific block num
-//         slot_t *slots = (slot_t *)buffer;           //cast to slot_t in order to use .flag
-
-//         if (slots[slotnum].flag == 1) {             //if the slot at the specifc slot num has flag 1 = occupied
-//             strncpy(tuple, slots[slotnum].tuple, RECSIZE - 1);  //copy the tuple into buffer - RECSIZE-1 for \0
-//             return 1;                               //return 1 if tuple is found
-//         }
-//     }
-//     return 0;                                       //return 0 when not found    
-// }
-
+/* read the next tuple during a sequential scan. returns 1 if tuple read, 0 if EOF */
 int dbread(char *relname, char *tuple){
     int index = catalogindex(relname);
     if(index < 0) return 0;
@@ -274,28 +222,7 @@ int dbread(char *relname, char *tuple){
     return 0;
 }
 
-// int dbwrite(char *relname, char *tuple) {           //writes the tuple into relation
-//     catalog_t *relation = findname(relname);        //find the relation by name
-//     char buffer[BLKSIZE];                           //allocate buffer
-
-//     for (int i = 0; i< BLKMAX; i++) {               //look for empty slot in all blocks
-//         int blocknum = relation->relptr + 1 + i;    //get the block number - data starts at relptr + 1 + the index of the block
-//         diskread(blocknum, buffer);                 //read the block from disk into buffer
-//         slot_t *slots = (slot_t *)buffer;           //cast to slot_t in order to use .flag
-
-//         for (int j = 0; j < BLKFAC; j++) {          //go through all the slots in the block
-//             if (slots[j].flag == 0) {               //if the slot has flag 0 = empty
-//                 slots[j].flag = 1;                  //mark occupied
-//                 strncpy(slots[j].tuple, tuple, RECSIZE-1); //copy the tuple into the slot 
-//                 diskwrite(blocknum, buffer);        //save the change back to disk
-//                 relation->relsize++;                //increase the size of the relation
-//                 return 1;                           //return 1 if tuple was inserted
-//             }
-//         }
-//     }
-//     return 0;                                       //else tuple not inserted
-// }
-
+/* write a tuple at the end of a derived relation (heap file organisation) */
 int dbwrite(char *relname, char *tuple){
     catalog_t *relation = findname(relname);
     if(!relation) return 0;
@@ -317,15 +244,7 @@ int dbwrite(char *relname, char *tuple){
     return 0;
 }
 
-
-// int keyhit(char *existingtuple, char *key) {
-//     int size = 0;                                        
-//     while(key[size] != ' ' && key[size] != 0){          //get size of the key
-//         size++;     
-//     }
-//     return strncmp(existingtuple, key, size) == 0;      //compare the key with the exisiting tuple
-// }
-
+/* compare a tuple's key with a given key. returns 1 if keys match */
 int keyhit(char *existingtuple, char *key, int keysize){
     int size = 0;
     int spaces = 0;
@@ -339,36 +258,7 @@ int keyhit(char *existingtuple, char *key, int keysize){
     return strncmp(existingtuple, key, size) == 0;
 }
 
-// int dbget(char *relname, char *tuple) {             //function to retrieve tuple with a key
-//     catalog_t *relation = findname(relname);        //find the relation by name
-//     int hash = hashkey(tuple);                      //get the key with hash function
-//     int blocknum = relation->relptr + 1 + hash;     //get the block number - starts at relptr + 1 + the hashed key
-//     char buffer[BLKSIZE];                           //allocate buffer
-//     diskread(blocknum, buffer);                     //read the block from disk into buffer
-//     slot_t *slots = (slot_t *)buffer;               
- 
-//     for (int i = 0; i < BLKFAC; i++) {              //go through all the slots in the block
-//         if (slots[i].flag && keyhit(slots[i].tuple, tuple)) {   //if the slot is occupied and the keys match
-//             strncpy(tuple, slots[i].tuple, RECSIZE-1);          //copy the tuple into the slot
-//             return i + 1;                                       //return the slot 
-//         }
-//     }
-
-//     for (int j = 0; j < OVBLKMAX; j++) {                        //if tuple not found in the block check overflow blocks
-//         blocknum = relation->relptr + 1 + BLKMAX + j;           //overflow blocks start after blkmax blocks
-//         diskread(blocknum, buffer);                             //read the overflow block into buffer
-//         slots = (slot_t *)buffer;
-
-//         for (int i = 0; i < BLKFAC; i++) {                      //for every slot in the block
-//             if (slots[i].flag && keyhit(slots[i].tuple, tuple)) { //if the slot is occupied and the keys match
-//                 strncpy(tuple, slots[i].tuple, RECSIZE-1);      //copy the tuple into the slot
-//                 return i + 1;                                   //return the slot
-//             }
-//         }
-//     }
-//     return 0;
-// }
-
+/* retrieve a tuple by its primary key using hash lookup. returns slot number or 0 */
 int dbget(char *relname, char *tuple){
     catalog_t *relation = findname(relname);
     if(!relation) return 0;
@@ -398,63 +288,7 @@ int dbget(char *relname, char *tuple){
     return 0;
 }
 
-// void dbput(char *relname, char *tuple) {            //inserts the given tuple into a free slot in the data buffer and flushes the buffer
-//     catalog_t *relation = findname(relname);        //find the relation by name
-//     int hash = hashkey(tuple);                      //get the key with hash function
-//     int blocknum = relation->relptr + 1 + hash;     //get the block number - starts at relptr + 1 + the hashed key
-//     char buffer[BLKSIZE];                           //allocate buffer
-//     diskread(blocknum, buffer);                     //read the block from disk into buffer
-//     slot_t *slots = (slot_t *)buffer;               
-
-//     for (int i = 0; i < BLKFAC; i++) {              //go through all the slots in the block
-//         if (slots[i].flag == 0) {                   //if the slot has flag 0 - empty
-//             slots[i].flag = 1;                      //mark the slot as used
-//             strncpy(slots[i].tuple, tuple, RECSIZE-1); //copy the tuple into the slot
-//             diskwrite(blocknum, buffer);            //save the modified block to the disk
-//             relation->relsize++;                    //increase the size of relation
-//             return;
-//         }
-//     }
-  
-//     for (int j = 0; j < OVBLKMAX; j++) {            //if tuple not found in the block check overflow blocks
-//         blocknum = relation->relptr + 1 + BLKMAX + j; //overflow blocks start after blkmax blocks
-//         diskread(blocknum, buffer);                 //read the overflow block into buffer
-//         slots = (slot_t *)buffer;
-
-//         for (int i = 0; i < BLKFAC; i++) {          //go through all the slots in the block
-//             if (slots[i].flag == 0) {               //if the slot has flag 0 - empty
-//                 slots[i].flag = 1;                  //mark the slot as used
-//                 strncpy(slots[i].tuple, tuple, RECSIZE-1);  //copy the tuple into the slot
-//                 diskwrite(blocknum, buffer);        //save the modified block to the disk
-//                 relation->relsize++;                //increase the size of relation
-//                 return;
-//             }
-//         }
-//     }
-// }
- 
-// void dbupdate(char *relname, int slotnum, char *tuple) {    //updates the tuple stored in the specified slot and flushes the data buffer
-//     catalog_t *relation = findname(relname);                //find relation by name
-//     int blocknum = relation->relptr + 1 + hashkey(tuple);   //data starts at relprt+1 + the key
-//     char buffer[BLKSIZE];                                   //allocate buffer
-
-//     diskread(blocknum, buffer);                             //read block from disk into buffer
-//     slot_t *slots = (slot_t *)buffer;                       //cast to slot_t to get .tuple
-//     strncpy(slots[slotnum - 1].tuple, tuple, RECSIZE-1);    //write the tuple into the slot - slot -1 due to dbget
-//     diskwrite(blocknum, buffer);                            //write the modified disk back to disk
-// }
- 
-// void dbremove(char *relname, int slotnum, char *tuple) {    //deletes the tuple stored in the specified slot and flushes the data buffer
-//     catalog_t *relation = findname(relname);                //finds the relation by name
-//     int blocknum = relation->relptr + 1 + hashkey(tuple);   //data starts at relprt+1 + the key
-//     char buffer[BLKSIZE];                                   //allocate buffer
-//     diskread(blocknum, buffer);                             //read block from disk into buffer
-//     slot_t *slots = (slot_t *)buffer;                       //cast to slot_t to get .tuple
-//     slots[slotnum-1].flag = 0;                              //set the flag to 0 - empty
-//     diskwrite(blocknum, buffer);                            //write the modified disk back to disk
-//     relation->relsize--;                                    //decrease the size of relation
-// }   
-
+/* insert a tuple into a base relation using hash file organisation */
 void dbput(char *relname, char *tuple){
     catalog_t *relation = findname(relname);
     if(!relation) return;
@@ -489,6 +323,7 @@ void dbput(char *relname, char *tuple){
     }
 }
 
+/* update an existing tuple at the specified slot */
 void dbupdate(char *relname, int slotnum, char *tuple){
     catalog_t *relation = findname(relname);
     if(!relation) return;
@@ -500,6 +335,7 @@ void dbupdate(char *relname, int slotnum, char *tuple){
     diskwrite(blocknum, buffer);
 }
 
+/* delete a tuple at the specified slot. marks slot as empty */
 void dbremove(char *relname, int slotnum, char *tuple){
     catalog_t *relation = findname(relname);
     if(!relation) return;
@@ -512,7 +348,7 @@ void dbremove(char *relname, int slotnum, char *tuple){
     relation->relsize--;
 }
 
-
+/* flush the header block of a relation back to disk */
 void dbclose(char *relname) {                               //function flushes the data buffer if it contains any tuple
     catalog_t *relation = findname(relname);                //find the relation by name
     char buffer[BLKSIZE];                                   //allocate buffer
@@ -523,37 +359,7 @@ void dbclose(char *relname) {                               //function flushes t
     diskwrite(relation->relptr, buffer);                    //write the buffer to disk  
 }
 
-// void dbdelete(char *relname) {                              //function used to delete a relation
-//     for (int i = 0; i < catalogsize; i++) {                 //go through the whole catalog
-//         if (strcmp(catalog[i].relname, relname) == 0) {     //if the name matches relation
-//             int headerblock = catalog[i].relptr;            //save header block
-//             int total;
-//             if(catalog[i].kind == 0)                        //if base relation
-//                 total = BLKMAX + OVBLKMAX;                  //total blocks are usual block + overflow
-//             else
-//                 total = BLKMAX;                             //if derived just usual blocks
-
-//             for (int i = 0; i <= total; i++){               //mark blocks as empty
-//                 bitmapblk[headerblock + i] = 0; 
-//             }
-
-//             int index = 0;
-//             for (int j = 0; j < columnsize; j++){           //for all the columns 
-//                 if (strcmp(columns[j].relname, relname) != 0)  //if the name doesn't match relation
-//                     columns[index++] = columns[j];          //keep the column
-//             }
-//             columnsize = index;                             //update column size to new size
-
-//             for (int j = i; j < catalogsize - 1; j++)
-//                 catalog[j] = catalog[j+1];                  //shift each entry one position left
-            
-//             catalogsize--;                                  //reduce the catalog size
-            
-//             return;
-//         }
-//     }
-// }
-
+/* delete an entire relation. frees all its disk blocks and removes from catalog */
 void dbdelete(char *relname){
     for(int i = 0; i < catalogsize; i++){
         if(strcmp(catalog[i].relname, relname) == 0){
@@ -581,7 +387,57 @@ void dbdelete(char *relname){
     }
 }
 
+/* split a tuple string into individual attribute values */
+int splitattrs(char *tuple, char buffer[][MAXNAME]){
+    char temp[RECSIZE];
+    strncpy(temp, tuple, RECSIZE-1);
+    int n = 0;
+    char *saveptr;                              //thread-safe strtok_r state
+    char *token = strtok_r(temp, " ", &saveptr);
+    while(token && n < MAXATTR){
+        strncpy(buffer[n++], token, MAXNAME-1);
+        token = strtok_r(NULL, " ", &saveptr);
+    }
+    return n;
+}
 
+/* join attribute values into a single tuple string with spaces between values */
+void joinattrs(char buffer[][MAXNAME], int numofattr, char *tuple) { //function to join attributes into tuples
+    tuple[0] = 0;                                   //clear tuple string before joining
+    for (int i = 0; i < numofattr; i++) {           //for all the attributes in the buffer
+        if (i > 0)                                  //except the first one
+            strcat(tuple, " ");                     //add space before each word 
+        strncat(tuple, buffer[i], MAXNAME-1);       //add current attribute to the tuple
+    }
+}
+
+/* find the position index of an attribute in a relation. returns index or -1 */
+int findattr(char *relname, char *attname) {        //find index of attribute in a relation
+    for (int i = 0; i < columnsize; i++)            //loop through the whole column
+        if (strcmp(columns[i].relname, relname) == 0 && strcmp(columns[i].attname, attname) == 0) //if the relation and attribute name match the one in column
+            return columns[i].attposition;          //return position of attribute
+    return -1;                                      //not found
+}
+
+/* read one tuple from input and format it as a space-separated string */
+void readtuple(char *relname, char *tuple) {        //read one tuple from input into string
+    catalog_t *relation = findname(relname);        //finds the relation by name
+    
+    /* NULL check */
+    if (!relation) {
+        printf("ERROR: readtuple - relation '%s' not found\n", relname);
+        tuple[0] = '\0';
+        return;
+    }
+
+    char buffer[MAXATTR][MAXNAME];                  //allocate buffer
+    for (int i = 0; i < relation->attsize; i++)     //for all the attributes in the relation 
+        readtoken(buffer[i], sizeof(buffer[i]));    //read each attribute into buffer
+    tuple[0] = 0;                                   //clear tuple string
+    joinattrs(buffer, relation->attsize, tuple);    //call joinattrs to join attributes into one tuple
+}
+
+/* CR command: create a new base relation with specified attributes and key */
 void create(){                                      //for CR command
     char r[MAXNAME];                                //relation
     int n;                                          //number of attributes
@@ -621,78 +477,42 @@ void create(){                                      //for CR command
             clmn.attdomain = 0;                     //mark domain 0 for string
 
         clmn.attposition = i;                       //mark position sequentially  
-        columns[columnsize++] = clmn;               //add the entry to column and increase the size
+
+        // Before adding, check if this column already exists
+        int already_exists = 0;
+        for (int k = 0; k < columnsize; k++) {
+            if (strcmp(columns[k].relname, r) == 0 && 
+                strcmp(columns[k].attname, name) == 0) {
+                already_exists = 1;
+                break;
+            }
+        }
+        if (!already_exists) {
+            columns[columnsize++] = clmn;
+        }
     }
 }
 
-// void delete_func() {                                //delete the relation named r
-//     char r[MAXNAME];
-//     readtoken(r, sizeof(r));                        //read the relation name from input
-//     dbclose(r);                                     //flush data to disk before deleting
-//     dbdelete(r);                                    //delete the relation
-// }
-
+/* DE command: delete a relation and free all its resources */
 void delete_func(){
     char r[MAXNAME];
     readtoken(r, sizeof(r));
     dbdelete(r);                //dbclose removed - not needed without durability
 }
 
-// int splitattrs(char *tuple, char buffer[][MAXNAME]) {  //for splitting tuple into attributes
-//     char temp[RECSIZE];                             //allocate buffer
-//     strncpy(temp, tuple, RECSIZE-1);                //copy tuple into buffer
-//     int n = 0;
-//     char *token = strtok(temp, " ");                //tokenize the tuple with space
-//     while (token && n < MAXATTR) {
-//         strncpy(buffer[n++], token, MAXNAME-1);     //copy the each token - attribute into buffer array 
-//         token = strtok(NULL, " ");                  //continue from where it ended
-//     }
-//     return n;                                       //return number of attributes
-// }
-
-int splitattrs(char *tuple, char buffer[][MAXNAME]){
-    char temp[RECSIZE];
-    strncpy(temp, tuple, RECSIZE-1);
-    int n = 0;
-    char *saveptr;                              //thread-safe strtok_r state
-    char *token = strtok_r(temp, " ", &saveptr);
-    while(token && n < MAXATTR){
-        strncpy(buffer[n++], token, MAXNAME-1);
-        token = strtok_r(NULL, " ", &saveptr);
-    }
-    return n;
-}
-
-void joinattrs(char buffer[][MAXNAME], int numofattr, char *tuple) { //function to join attributes into tuples
-    tuple[0] = 0;                                   //clear tuple string before joining
-    for (int i = 0; i < numofattr; i++) {           //for all the attributes in the buffer
-        if (i > 0)                                  //except the first one
-            strcat(tuple, " ");                     //add space before each word 
-        strncat(tuple, buffer[i], MAXNAME-1);       //add current attribute to the tuple
-    }
-}
-
-int findattr(char *relname, char *attname) {        //find index of attribute in a relation
-    for (int i = 0; i < columnsize; i++)            //loop through the whole column
-        if (strcmp(columns[i].relname, relname) == 0 && strcmp(columns[i].attname, attname) == 0) //if the relation and attribute name match the one in column
-            return columns[i].attposition;          //return position of attribute
-    return -1;                                      //not found
-}
-
-void readtuple(char *relname, char *tuple) {        //read one tuple from input into string
-    catalog_t *relation = findname(relname);        //finds the relation by name
-    char buffer[MAXATTR][MAXNAME];                  //allocate buffer
-    for (int i = 0; i < relation->attsize; i++)     //for all the attributes in the relation 
-        readtoken(buffer[i], sizeof(buffer[i]));    //read each attribute into buffer
-    tuple[0] = 0;                                   //clear tuple string
-    joinattrs(buffer, relation->attsize, tuple);    //call joinattrs to join attributes into one tuple
-}
-
+/* IN command: insert n tuples into a base relation (checks key uniqueness) */
 void insert() {                                     //insert given n tuples in the base relation named r
     char r[MAXNAME];
     int n;                                          
     readtoken(r, sizeof(r));                        //read relation name and number of tuples to insert from input
     readint(&n);
+
+    /* NULL check in relname */
+    catalog_t *relation = findname(r);
+    if(!relation) {
+        printf("ERROR: insert - relation '%s' not found\n");
+        return;
+    }
 
     for (int i = 0; i < n; i++) {                   //for each tuple
         char tuple[RECSIZE];                        //create tuple 
@@ -708,6 +528,7 @@ void insert() {                                     //insert given n tuples in t
     }
 }
 
+/* RM command: remove n tuples from a base relation by their primary keys */
 void remove_func() {                                //remove from the base relation r, n tuples specified by their primary key
     char r[MAXNAME];                        
     int n;
@@ -730,28 +551,7 @@ void remove_func() {                                //remove from the base relat
     }
 }
 
-// void update() {                                     //update the base relation r by replacing n existing tuples by the given n tuples
-//     char r[MAXNAME];
-//     int n;  
-//     readtoken(r, sizeof(r));                        //read relation name and number of tuples to insert from input
-//     readint(&n);
-
-//     for (int i = 0; i < n; i++) {                   //for each tuple
-//         char tuple[RECSIZE];                        //create buffer
-//         readtuple(r, tuple);                        //read and join attributes into a tuple
-
-//         char exstuple[RECSIZE];                     //for dbget to store the existing tuple
-//         strncpy(exstuple, tuple, RECSIZE-1);        //copy the tuple into the exstuple so it's the same size
-
-//         int slot = dbget(r, exstuple);              //find the slot in the relation based on the existing tuple's key
-//         if (!slot) {                                //check if key exists
-//             printf("Key not found\n");
-//             continue;                               //skip if not found
-//         }
-//         dbupdate(r, slot, tuple);                   //update the slot with new tuple
-//     }
-// }
-
+/* UP command: update n existing tuples (key fields cannot be modified) */
 void update(){
     char r[MAXNAME];
     int n;
@@ -806,42 +606,7 @@ void update(){
     }
 }
 
-// void print() {                                      //print the relation r on the standard output device in the following format
-//     char r[MAXNAME];
-//     readtoken(r, sizeof(r));                        //read the relation name from input
-//     //scanf("%8s", r);                                //scan the relation name from input
-
-//     catalog_t *relation = findname(r);              //find the name of the relation in the catalog
-//     int numofattrs = relation->attsize;             //get the number of attributes in the column            
-
-//     printf("%s\n", r);                              //print the relation name
-//     for (int i = 0; i < numofattrs; i++) {          //for each attribute    
-//         for (int j = 0; j < columnsize; j++) {      //go through the column
-//             if (strcmp(columns[j].relname, r) == 0 && columns[j].attposition == i) { //if relation name and attribute index match  
-//                 if (i > 0)                          
-//                     printf(" ");                    //print space for all but the first attribute
-//                 printf("%s", columns[j].attname);   //print the attribute name at the index in the column
-//                 break;
-//             }
-//         }
-//     }
-//     printf("\n");
-
-//     dbreset(r);                                     //reset the scan position to 0
-//     char tuple[RECSIZE];        
-//     while (dbread(r, tuple)) {                      //read all the tuples in the relation
-//         char buffer[MAXATTR][MAXNAME];
-//         int splittuple = splitattrs(tuple, buffer); //split the attributes in the tuple into buffer
-
-//         for (int k = 0; k < splittuple; k++) {      //for each of the attributes
-//             if (k > 0) 
-//                 printf(" ");                        //print space before each attribute except first
-//             printf("%s", buffer[k]);                //print each attribute from buffer
-//         }
-//         printf("\n");
-//     }
-//}
-
+/* PR command: print the entire relation with column headers */
 void print(){
     char r[MAXNAME];
     readtoken(r, sizeof(r));
@@ -874,21 +639,7 @@ void print(){
     }
 }
 
-// void derivedrel(char *name, int numofattrs, int kind) { //create derived relation
-//     catalog_t ctlog;                                    //create catalog entry
-    
-//     strcpy(ctlog.relname, name);                        //set relation name
-//     ctlog.kind = kind;                                  //set kind
-//     ctlog.attsize = numofattrs;                         //set num of attributes
-//     ctlog.keysize = numofattrs;                         //for derived all attrs form the key
-//     ctlog.relsize = 0;                                  //no tuples yet
-//     ctlog.relptr = -1;                                  //no block yet
-//     catalog[catalogsize++] = ctlog;                     //add to catalog
-    
-//     char buffer[BLKSIZE];                               //allocate buffer
-//     dbcreate(name, buffer);                             //create the relation on disk
-// }
-
+/* create a derived relation (used by SL, PJ, UN, DF, NJ operations) */
 void derivedrel(char *name, int numofattrs, int kind){
     catalog_t ctlog;
     strcpy(ctlog.relname, name);
@@ -910,23 +661,7 @@ void derivedrel(char *name, int numofattrs, int kind){
         diskwrite(relation->relptr + i, zeros);
 }
 
-
-// void copycolumns(char *source, char *destination) {     //for copying attributes from one relation to another
-//     catalog_t *relation = findname(source);             //find source relation
-//     int numofattrs = relation->attsize;                 //get number of attributes
-
-//     for (int i = 0; i < numofattrs; i++) {              //for each attribute
-//         for (int j = 0; j < columnsize; j++) {          //for each column
-//             if (strcmp(columns[j].relname, source) == 0 && columns[j].attposition == i) { //if relation name and attribute index match
-//                 column_t clmn = columns[j];             //copy the column entry
-//                 strcpy(clmn.relname, destination);      //update relation name to destination name
-//                 columns[columnsize++] = clmn;           //add the copied entry to columns array and increase size
-//                 break;
-//             }
-//         }
-//     }
-// }
-
+/* copy column definitions from source relation to destination derived relation */
 void copycolumns(char *source, char *destination){
     catalog_t *relation = findname(source);
     if(!relation) return;                           //null guard - source may have been deleted
@@ -936,69 +671,34 @@ void copycolumns(char *source, char *destination){
             if(strcmp(columns[j].relname, source) == 0 && columns[j].attposition == i){
                 column_t clmn = columns[j];
                 strcpy(clmn.relname, destination);
-                columns[columnsize++] = clmn;
+
+                // Check if this column already exists for destination
+                int already_exists = 0;
+                for (int k = 0; k < columnsize; k++) {
+                    if (strcmp(columns[k].relname, destination) == 0 && 
+                        strcmp(columns[k].attname, clmn.attname) == 0) {
+                        already_exists = 1;
+                        break;
+                    }
+                }
+                if (!already_exists) {
+                    columns[columnsize++] = clmn;
+                }
                 break;
             }
         }
     }
 }
 
-// void union_func() {                                     //create a new derived relation r which is the union of the relation p and q
-//     char p[MAXNAME];                                    //first relation 
-//     char q[MAXNAME];                                    //second relation 
-//     char result[MAXNAME];                               //resulting relation
-//     readtoken(p, sizeof(p));                            //read the two relations and result name from input
-//     readtoken(q, sizeof(q));
-//     readtoken(result, sizeof(result));
-    
-//     catalog_t *relation1 = findname(p);                 //find first relation in catalog
-//     derivedrel(result, relation1->attsize, 1);          //create result relation with same number of attrs as first relation
-//     copycolumns(p, result);                             //copy first relation's columns directly to result
+/* check if an attribute is one of the join attributes. returns 1 if yes */
+int isjoinattr(char *attname, char joinedattributes[][MAXNAME], int numofattr) { //function to check if the attribute is join
+    for (int i = 0; i < numofattr; i++)                 //for all the attributes in join relation
+        if (strcmp(attname, joinedattributes[i]) == 0)  //if the attributes match
+            return 1;                                   //return 1 for join
+    return 0;                                           //else return 0 for non-join
+}
 
-//     dbreset(p);                                         //reset scan to the start of first relation
-//     char tuple[RECSIZE];
-//     while (dbread(p, tuple))                            //read each tuple from first relation
-//         dbwrite(result, tuple);                         //write to result relation
-
-//     dbreset(q);                                         //reset scan to start of second relation
-//     while (dbread(q, tuple)) {                          //read each tuple from second relation
-//         char qbuffer[MAXATTR][MAXNAME];
-//         splitattrs(tuple, qbuffer);                     //split 2nd relation tuple into attributes
-
-//         char pbuffer[MAXATTR][MAXNAME];
-//         for (int i = 0; i < relation1->attsize; i++) {  //for each attribute in first relation
-//             for (int j = 0; j < columnsize; j++) {      //search through all columns to find attr at position i in 1st relation
-//                 if (strcmp(columns[j].relname, p) == 0 && columns[j].attposition == i) { //if name and attribute position match
-//                     int qposition = findattr(q, columns[j].attname);  //find the same attribute name in 2nd relation and get the index
-//                     if (qposition >= 0)              
-//                         strncpy(pbuffer[i], qbuffer[qposition], MAXNAME-1); //copy 2nd relations attribute into 1st relation buffer
-//                     break;
-//                 }
-//             }
-//         }
-//         char output[RECSIZE];                           
-//         output[0] = 0;                                  //clear output buffer
-//         joinattrs(pbuffer, relation1->attsize, output); //join attributes back into tuple string
-
-//         int qindex = catalogindex(q);                   //get rel2 catalog index
-//         int currqindex = currslot[qindex];              //save current rel2 index since dbread overwrites
-        
-//         int duplicate = 0; 
-//         dbreset(result);                                //reset scan position for result to start
-//         char checktuple[RECSIZE];                       
-//         while (dbread(result, checktuple)) {            //as long as the tuple already in result
-//             if (strcmp(checktuple, output) == 0){       //if the tuples match - duplicate
-//                 duplicate = 1; 
-//                 break;
-//             }
-//         }
-//         currslot[qindex] = currqindex;                  //restore current rel2 index to before duplicate check
-
-//         if (!duplicate)
-//             dbwrite(result, output);                    //only add tuple if not already in result relation
-//         }
-// }
-
+/* UN command: create derived relation as union of p and q (suppresses duplicates) */
 void union_func(){
     char p[MAXNAME], q[MAXNAME], result[MAXNAME];
     readtoken(p, sizeof(p));
@@ -1048,45 +748,7 @@ void union_func(){
     }
 }
 
-
-// void difference() {                                     //create a new derived relation r which is the difference of p and q, that is, p - q
-//     char p[MAXNAME];                                    //first relation 
-//     char q[MAXNAME];                                    //second relation 
-//     char result[MAXNAME];                               //resulting relation
-//     readtoken(p, sizeof(p));                            //read the two relations and result name
-//     readtoken(q, sizeof(q));
-//     readtoken(result, sizeof(result));
-
-//     catalog_t *relation1 = findname(p);                 //find 1st relation in catalog
-//     catalog_t *relation2 = findname(q);                 //find 2nd relation in catalog
-//     derivedrel(result, relation1->attsize, 1);          //create result relation with same number of attrs as first relation
-//     copycolumns(p, result);                             //copy first relation's columns to result
-
-//     dbreset(p);                                         //reset scan to start of first relation
-//     char tuple[RECSIZE];
-//     while (dbread(p, tuple)) {                          //for each tuple in 1st relation
-//         char pbuffer[MAXATTR][MAXNAME];
-//         splitattrs(tuple, pbuffer);                     //split tuple into attributes and copy into buffer
-
-//         char qbuffer[MAXATTR][MAXNAME];
-//         for (int i = 0; i < relation2->attsize; i++) {  //for each attribute index in 2nd relation
-//             for (int j = 0; j < columnsize; j++) {      //find attr at position i
-//                 if (strcmp(columns[j].relname, q) == 0 && columns[j].attposition == i) { //if name and attribute position match
-//                     int pindex = findattr(p, columns[j].attname);  //find same attr in rel1
-//                     if (pindex >= 0) 
-//                         strncpy(qbuffer[i], pbuffer[pindex], MAXNAME-1); //copy 1st relation attribute into 2nd relations buffer
-//                     break;
-//                 }
-//             }
-//         }
-//         char output[RECSIZE]; 
-//         output[0] = 0;                                  //clear output buffer
-//         joinattrs(qbuffer, relation2->attsize, output); //join reordered attributes from 1st relation into tuple string
-//         if (!dbget(q, output))                          
-//             dbwrite(result, tuple);                     //only add to result the attributes from p if not already in result from attributes in q
-//     }
-// }
-
+/* DF command: create derived relation as set difference p minus q */
 void difference(){
     char p[MAXNAME], q[MAXNAME], result[MAXNAME];
     readtoken(p, sizeof(p));
@@ -1123,143 +785,7 @@ void difference(){
     }
 }
 
-// void projection() {                                     //create a new derived relation q which is the projection of the relation p on the given n attributes
-//     char p[MAXNAME];
-//     char result[MAXNAME]; 
-//     int numofattr;
-//     readtoken(p, sizeof(p));                            //read 1st relation, result name and number of attributes
-//     readtoken(result, sizeof(result));
-//     readint(&numofattr);
-
-//     char attnames[MAXATTR][MAXNAME];
-
-//     for (int i = 0; i < numofattr; i++) 
-//         readtoken(attnames[i], sizeof(attnames[i]));    //read each attribute name to buffer
-
-//     derivedrel(result, numofattr, 1);                   //create derived relation - result with numofattr attributes and kind 1 for derived
-
-//     for (int i = 0; i < numofattr; i++) {               //for each attribute to project
-//         for (int j = 0; j < columnsize; j++) {          //find it in rel1 columns
-//             if (strcmp(columns[j].relname, p) == 0 && strcmp(columns[j].attname, attnames[i]) == 0) { //if the relation and attribute name match
-//                 column_t clmn = columns[j];             //copy the column entry
-//                 strcpy(clmn.relname, result);           //update the relation name to result
-//                 clmn.attposition = i;                   //set new attr position in result to current attribute index
-//                 columns[columnsize++] = clmn;           //add to columns array and increase size
-//                 break;
-//             }
-//         }
-//     }
-
-//     dbreset(p);                                         //reset scan to start of rel1
-//     char tuple[RECSIZE];
-//     while (dbread(p, tuple)) {                          //for each tuple in rel1
-//         char pbuffer[MAXATTR][MAXNAME];
-//         splitattrs(tuple, pbuffer);                     //split tuple into attributes
-
-//         char resultbuffer[MAXATTR][MAXNAME];
-//         for (int i = 0; i < numofattr; i++) {           //for each projected attribute from p
-//             int pindex = findattr(p, attnames[i]);      //find the position in p
-//             if (pindex >= 0) 
-//                 strncpy(resultbuffer[i], pbuffer[pindex], MAXNAME-1); //copy the attribute into result attributes
-//         }
-//         char output[RECSIZE]; 
-//         output[0] = 0;                                  //clear output buffer
-//         joinattrs(resultbuffer, numofattr, output);     //join projected fields into tuple string
-//         char temp[RECSIZE]; strncpy(temp, output, RECSIZE-1); //copy for dbget since it overwrites the buffer
-        
-//         int duplicate = 0; 
-//         dbreset(result);                                //reset scan position for result to start
-//         char checktuple[RECSIZE];                       
-//         while (dbread(result, checktuple)) {            //as long as the tuple already in result
-//             if (strcmp(checktuple, output) == 0){       //if the tuples match - duplicate
-//                 duplicate = 1; 
-//                 break;
-//             }
-//         }
-//         if (!duplicate)
-//             dbwrite(result, output);                    //only add tuple if not already in result relation
-//         }
-// }
-
-// void selection() {                                      //create a new derived relation q which consists of tuples from p that satisfy the conjunction of the given n conditions
-//     char p[MAXNAME];
-//     char result[MAXNAME]; 
-//     int numofcond;
-//     readtoken(p, sizeof(p));                            //read relation, result name and number of conditions
-//     readtoken(result, sizeof(result));
-//     readint(&numofcond);
-
-//     char attnames[MAXATTR][MAXNAME];
-//     char operators[MAXATTR][MAXNAME];
-//     char vals[MAXATTR][MAXNAME];
-
-//     for (int i = 0; i < numofcond; i++) {               //for each condition
-//         readtoken(attnames[i], sizeof(attnames[i]));    //read attribute, operator and value
-//         readtoken(operators[i], sizeof(operators[i]));
-//         readtoken(vals[i], sizeof(vals[i]));
-//     }
-//     catalog_t *relation1 = findname(p);                 //find relation in catalog by name
-
-//     derivedrel(result, relation1->attsize, 1);          //create derived relation - result with numofattr attributes
-//     copycolumns(p, result);                             //copy rel1 columns to result
-
-//     dbreset(p);                                         //reset scan to start of rel1
-//     char tuple[RECSIZE];
-//     while (dbread(p, tuple)) {                          //for each tuple in rel1
-//         char attrs[MAXATTR][MAXNAME];
-//         int numattr = splitattrs(tuple, attrs);         //split tuple into attributes
-
-//         int found = 1;                 
-//         for (int i = 0; i < numofcond && found; i++) {  //check each condition if not found stop
-//             int index = findattr(p, attnames[i]);       //find index of attribute
-            
-//             if (index < 0 || index >= numattr){        
-//                 found = 0;                              //attribute not found in relation
-//                 break;                                  
-//             }     
-
-//             int domain = 0;
-//             for (int j = 0; j < columnsize; j++)        //find the domain of the attribute
-//                 if (strcmp(columns[j].relname, p) == 0 && strcmp(columns[j].attname, attnames[i]) == 0){ //if relation and attribute name match
-//                     domain = columns[j].attdomain;      //assign attribute type - string or int
-//                     break; 
-//                 }
-
-//             int val = 0;                                    
-//             if(domain == 1) {                           //if attribute is int 
-//                 int attribute = atoi(attrs[index]);     //convert to int
-//                 int value = atoi(vals[i]);              //convert to int
-                
-//                 if(attribute > value)
-//                     val = 1;
-//                 else if(attribute < value)           
-//                     val = -1;
-//                 else 
-//                     val = 0;
-//             } 
-//             else if(domain == 0)                        //if attribute is string
-//                 val = strcmp(attrs[index], vals[i]);    //compare strings
-
-//             if(strcmp(operators[i], "==") == 0 && val == 0)      
-//                 found = 1;                 
-//             else if(strcmp(operators[i], "!=") == 0 && val != 0)   
-//                 found = 1;                 
-//             else if(strcmp(operators[i], ">") == 0 && val > 0)    
-//                 found = 1;                  
-//             else if(strcmp(operators[i], ">=") == 0 && val >= 0)   
-//                 found = 1;                 
-//             else if(strcmp(operators[i], "<") == 0 && val < 0)  
-//                 found = 1;                  
-//             else if(strcmp(operators[i], "<=") == 0 && val <= 0)
-//                 found = 1;                 
-//             else 
-//                 found = 0;
-//         }
-//         if(found) 
-//             dbwrite(result, tuple);                     //if tuple found and matches conditions, add to result
-//     }
-// }
-
+/* PJ command: create derived relation as projection on specified attributes */
 void projection(){
     char p[MAXNAME], result[MAXNAME];
     int numofattr;
@@ -1312,6 +838,7 @@ void projection(){
     }
 }
 
+/* SL command: create derived relation as selection satisfying all conditions */
 void selection(){
     char p[MAXNAME], result[MAXNAME];
     int numofcond;
@@ -1373,68 +900,82 @@ void selection(){
     }
 }
 
-int isjoinattr(char *attname, char joinedattributes[][MAXNAME], int numofattr) { //function to check if the attribute is join
-    for (int i = 0; i < numofattr; i++)                 //for all the attributes in join relation
-        if (strcmp(attname, joinedattributes[i]) == 0)  //if the attributes match
-            return 1;                                   //return 1 for join
-    return 0;                                           //else return 0 for non-join
-}
-
-void naturaljoin(){                                     //create a new derived relation r which is the natural join of the relation p and q
+/* NJ command - create derived relation as natural join on common attributes */
+void naturaljoin(){
     char p[MAXNAME];
     char q[MAXNAME];
     char result[MAXNAME]; 
     int numofattr;
-    readtoken(p, sizeof(p));                            //read two relations, result name and number of join attrs
+    readtoken(p, sizeof(p));
     readtoken(q, sizeof(q));
     readtoken(result, sizeof(result));
     readint(&numofattr);
 
-    catalog_t *relation1 = findname(p);                 //find relation rel1 in catalog
-    if(!relation1){
-        return;
-    }
+    catalog_t *relation1 = findname(p);
+    if(!relation1) return;
 
     char joinedattributes[MAXATTR][MAXNAME];
-
-    for(int i = 0; i < numofattr; i++)                  //loop through all attributes
+    for(int i = 0; i < numofattr; i++)
         readtoken(joinedattributes[i], sizeof(joinedattributes[i]));
 
-    int numofjoinattr = relation1->attsize;             //start by counting attributes of rel1
-
+    int numofjoinattr = relation1->attsize;
     for(int i = 0; i < columnsize; i++)
         if(strcmp(columns[i].relname, q) == 0 && isjoinattr(columns[i].attname, joinedattributes, numofattr) == 0)
             numofjoinattr++;
 
-    int pcatindex = catalogindex(p);                    //save BEFORE derivedrel changes catalog
-    int qcatindex = catalogindex(q);                    //save BEFORE derivedrel changes catalog
+    int pcatindex = catalogindex(p);
+    int qcatindex = catalogindex(q);
 
-    derivedrel(result, numofjoinattr, 1);               //create derived relation
-    copycolumns(p, result);                             //add all of rel1 columns to result first
+    // Only create if doesn't exist
+    catalog_t *existing = findname(result);
+    if (existing == NULL) {
+        derivedrel(result, numofjoinattr, 1);
+        copycolumns(p, result);
+    }
 
     int position = relation1->attsize;
     int cpysize = columnsize;
+    
+    // Add columns from q (with bounds check)
     for(int i = 0; i < cpysize; i++){
         if(strcmp(columns[i].relname, q) == 0 && isjoinattr(columns[i].attname, joinedattributes, numofattr) == 0){
+            // Check if we have space
+            if (columnsize >= 500) {
+                printf("ERROR: Column array full, skipping column addition\n");
+                continue;
+            }
+            
             column_t clmn = columns[i];
             strcpy(clmn.relname, result);
             clmn.attposition = position++;
-            columns[columnsize++] = clmn;
+            
+            // Check for duplicate
+            int already_exists = 0;
+            for(int j = 0; j < columnsize; j++) {
+                if(strcmp(columns[j].relname, result) == 0 && 
+                   strcmp(columns[j].attname, clmn.attname) == 0) {
+                    already_exists = 1;
+                    break;
+                }
+            }
+            if (!already_exists && existing == NULL) {
+                columns[columnsize++] = clmn;
+            }
         }
     }
 
-    int cpysize2 = columnsize;                          //snapshot before join loop
+    int cpysize2 = columnsize;
 
     char ptuple[RECSIZE];
-    currslot[pcatindex] = 0;                            //reset p using saved index
+    currslot[pcatindex] = 0;
     
-    while(dbread(p, ptuple)){                           //for each tuple in rel1
+    while(dbread(p, ptuple)){
         char pbuffer[MAXATTR][MAXNAME];
         splitattrs(ptuple, pbuffer);
 
         char qtuple[RECSIZE];
-        currslot[qcatindex] = 0;                        //reset q using saved index
-        while(dbread(q, qtuple)){                       //for each tuple in rel2
+        currslot[qcatindex] = 0;
+        while(dbread(q, qtuple)){
             char qbuffer[MAXATTR][MAXNAME];
             splitattrs(qtuple, qbuffer);
 
@@ -1446,9 +987,7 @@ void naturaljoin(){                                     //create a new derived r
                     match = 0;
             }
 
-            if(!match){
-                continue;
-            }
+            if(!match) continue;
 
             char resultbuffer[MAXATTR][MAXNAME];
             int col = 0;
@@ -1467,88 +1006,7 @@ void naturaljoin(){                                     //create a new derived r
     }
 }
 
-// void naturaljoin() {                                    //create a new derived relation r which is the natural join of the relation p and q
-//     char p[MAXNAME];
-//     char q[MAXNAME];
-//     char result[MAXNAME]; 
-//     int numofattr;
-//     readtoken(p, sizeof(p));                            //read two relations, result name and number of join attrs
-//     readtoken(q, sizeof(q));
-//     readtoken(result, sizeof(result));
-//     readint(&numofattr);
-
-//     catalog_t *relation1 = findname(p);                 //find relation rel1 in catalog
-
-//     char joinedattributes[MAXATTR][MAXNAME];
-
-//     for (int i = 0; i < numofattr; i++)                 //loop through all attributes
-//         readtoken(joinedattributes[i], sizeof(joinedattributes[i])); //read each join attribute name into the buffer
-
-//     int numofjoinattr = relation1->attsize;             //start by counting attributes of rel1
-
-//     for (int i = 0; i < columnsize; i++){
-//         if (strcmp(columns[i].relname, q) == 0 && isjoinattr(columns[i].attname, joinedattributes, numofattr) == 0) //if the relation name match and the attributes in rel2 are non-joint
-//             numofjoinattr++;                            //add count to join attrs
-//     }
-    
-//     derivedrel(result, numofjoinattr, 1);               //create derived relation - result with correct number of attrs
-//     copycolumns(p, result);                             //add all of rel1 columns to result first
-
-//     int position = relation1->attsize;                  //next available position after rel1 columns in the result relation
-//     int cpysize = columnsize;                           //copy column size as it changes when adding columns
-//     for (int i = 0; i < cpysize; i++) {                 //add all non-join columns from rel2
-//         if (strcmp(columns[i].relname, q) == 0 && isjoinattr(columns[i].attname, joinedattributes, numofattr) == 0) { //if the relation name match and the attributes in rel2 are non-joint
-//             column_t clmn = columns[i];                 //copy the column entry
-//             strcpy(clmn.relname, result);               //update relation name to result
-//             clmn.attposition = position++;              //set position to continue after rel1 columns
-//             columns[columnsize++] = clmn;               //add to columns array
-//         }
-//     }
-
-//     int cpysize2 = columnsize;                          //snapshot columnsize before join loop - prevents result columns from interfering
-
-//     char ptuple[RECSIZE];
-//     dbreset(p);                                         //reset scan to start of rel1
-//     while (dbread(p, ptuple)) {                         //for each tuple in rel1
-//         char pbuffer[MAXATTR][MAXNAME];
-//         splitattrs(ptuple, pbuffer);                    //split rel1 tuple into attrs
-
-//         char qtuple[RECSIZE];
-//         dbreset(q);                                     //reset rel2 scan for each new rel1 tuple
-//         while (dbread(q, qtuple)) {                     //for each tuple in rel2
-//             char qbuffer[MAXATTR][MAXNAME];
-//             splitattrs(qtuple, qbuffer);                //split rel2 tuple into attrs
-
-//             int match = 1;
-//             for (int k = 0; k < numofattr && match; k++) { //check through all the join attributes 
-//                 int pindex = findattr(p, joinedattributes[k]); //find join attr position in rel1
-//                 int qindex = findattr(q, joinedattributes[k]); //find join attr position in rel2
-                
-//                 if (strcmp(pbuffer[pindex], qbuffer[qindex]) != 0) //if attributes in relations differ - no match 
-//                     match = 0; 
-//             }
-
-//             if (!match) 
-//                 continue;                               //if no matching attributes skip 
-
-//             char resultbuffer[MAXATTR][MAXNAME];
-//             int col = 0;
-//             for (int k = 0; k < relation1->attsize; k++) //add all attrs from rel1 to result buffer
-//                 strncpy(resultbuffer[col++], pbuffer[k], MAXNAME-1);
-
-//             for (int i = 0; i < cpysize2; i++){         //use cpysize2 not columnsize - only scan q's original columns
-//                 if (strcmp(columns[i].relname, q) == 0 && isjoinattr(columns[i].attname, joinedattributes, numofattr) == 0) //if the relation name match and the attributes in rel2 are non-joint
-//                     strncpy(resultbuffer[col++], qbuffer[columns[i].attposition], MAXNAME-1); //add to result buffer
-//             }
-
-//             char output[RECSIZE]; 
-//             output[0] = 0;                              //clear output buffer
-//             joinattrs(resultbuffer, numofjoinattr, output); //join result attr into tuple string
-//             dbwrite(result, output);                    //write joined tuple to disk
-//         }
-//     }
-// }
-
+/* standalone entry point. only used when compiling mydb alone (not with server) */
 #ifndef SERVER_BUILD
 int main(){
     disksetup();
@@ -1569,45 +1027,3 @@ int main(){
     return 0;
 }
 #endif
-
-// int main(){
-//     disksetup();
-//     char command[8];
-
-//     while(readtoken(command, sizeof(command))){
-
-//         if(strcmp(command, "CR") == 0)
-//             create();
-
-//         else if(strcmp(command, "DE") == 0)
-//             delete_func();
-
-//         else if(strcmp(command, "IN") == 0)
-//             insert();
-
-//         else if(strcmp(command, "RM") == 0)
-//             remove_func();
-
-//         else if(strcmp(command, "UP") == 0)
-//             update();
-
-//         else if(strcmp(command, "PR") == 0)
-//             print();
-
-//         else if(strcmp(command, "UN") == 0)
-//             union_func();
-
-//         else if(strcmp(command, "DF") == 0)
-//             difference();
-
-//         else if(strcmp(command, "PJ") == 0)
-//             projection();
-
-//         else if(strcmp(command, "SL") == 0) 
-//             selection();
-
-//         else if(strcmp(command, "NJ") == 0)
-//             naturaljoin();
-//     }
-//     return 0;
-// }
