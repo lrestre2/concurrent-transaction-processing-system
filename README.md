@@ -1,4 +1,4 @@
-Concurrent Transaction Processing System
+# Concurrent Transaction Processing System
 
 **Authors:** Aleksandra Postolov, Liu Restrepo Sanabria  
 **Date:** 2026-04-07
